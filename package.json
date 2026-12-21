@@ -1,0 +1,45 @@
+{
+  "name": "fanreviewz",
+  "private": true,
+  "type": "module",
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=24"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@playwright/test": "^1.66.1",
+    "@testing-library/dom": "^10.4.2",
+    "@testing-library/react": "^16.3.3",
+    "@types/express": "^5.0.6",
+    "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/supertest": "^7.2.1",
+    "@vitejs/plugin-react": "^5.2.0",
+    "eslint": "^10.17.0",
+    "jsdom": "^27.4.0",
+    "prettier": "^3.10.3",
+    "supertest": "^7.3.2",
+    "typescript": "5.9",
+    "typescript-eslint": "^8.76.0",
+    "vite": "^7.3.8",
+    "vitest": "^4.1.12"
+  },
+  "scripts": {
+    "build": "tsc -p packages/shared && tsc -p apps/api && tsc -p apps/web && vite build apps/web --configLoader native",
+    "start": "node --env-file-if-exists=.env apps/api/dist/server.js",
+    "dev:web": "vite apps/web --configLoader native",
+    "dev:api": "tsc -p apps/api && node --env-file=.env --watch apps/api/dist/server.js",
+    "migrate": "node --env-file-if-exists=.env node_modules/node-pg-migrate/bin/node-pg-migrate.js -m apps/api/migrations",
+    "lint": "eslint apps packages tests",
+    "test": "vitest run --configLoader native",
+    "test:e2e": "playwright test",
+    "format": "prettier --write apps packages tests *.json *.ts *.js !package-lock.json",
+    "check": "npm run build && npm run lint && npm test"
+  }
+}

@@ -1,0 +1,35 @@
+.shell {
+  --accent: #ff6b35;
+  display: grid;
+  place-items: center;
+  min-height: 100svh;
+  background: #0d0f14;
+  color: #f5f5f7;
+  font:
+    16px Inter,
+    system-ui;
+  text-align: center;
+}
+.shell h1 {
+  font:
+    700 clamp(34px, 9vw, 72px) "Space Grotesk",
+    system-ui;
+  letter-spacing: -0.06em;
+  margin: 12px 0;
+}
+.shell span {
+  color: var(--accent);
+}
+.shell small {
+  color: #9ca3af;
+  letter-spacing: 0.2em;
+}
+.shell button {
+  background: var(--accent);
+  color: #0d0f14;
+  padding: 14px 24px;
+  font-weight: bold;
+  border: none;
+  border-radius: 8px;
+  cursor: pointer;
+}

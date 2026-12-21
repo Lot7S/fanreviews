@@ -1,0 +1,11 @@
+{
+  "name": "@fr/web",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "react": "^19",
+    "react-dom": "^19",
+    "react-router": "^7",
+    "@fr/shared": "*"
+  }
+}

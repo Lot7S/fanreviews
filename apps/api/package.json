@@ -1,0 +1,11 @@
+{
+  "name": "@fr/api",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "express": "^5",
+    "pg": "^8",
+    "node-pg-migrate": "^9",
+    "@fr/shared": "*"
+  }
+}
