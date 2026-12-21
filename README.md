@@ -1,6 +1,6 @@
 # FanReviewz
 
-A community for discovering films and series through viewer ratings and reviews. The current implementation is a development connectivity check. The [roadmap](docs/ROADMAP.md) describes the upcoming product features.
+A community for discovering films and series through viewer ratings and reviews. The development build includes local accounts and a connectivity check. The [roadmap](docs/ROADMAP.md) describes the upcoming product features.
 
 ## Local setup
 
@@ -21,7 +21,7 @@ npm run test:e2e
 npm start
 ```
 
-Visit http://127.0.0.1:3000 to check the production bundle served by Express. GET /api/v1/health checks database connectivity. A successful probe tests SELECT 1 only. The first migration creates the empty fanreviewz schema. Application tables arrive in later milestones.
+Visit http://127.0.0.1:3000 to check the production bundle served by Express. GET /api/v1/health checks database connectivity. A successful probe tests SELECT 1 only. The first two migrations add the schema and account tables.
 
 ## Working on the code
 
@@ -29,7 +29,18 @@ Visit http://127.0.0.1:3000 to check the production bundle served by Express. GE
 - apps/api contains Express and migrations. Use npm run dev:api to compile and run the API instead of npm start. Recompile after TypeScript edits.
 - packages/shared contains the shared response schema. Rebuild after edits.
 - npm run check runs the TypeScript and Vite builds, ESLint and Vitest. npm run format formats the workspace.
-- npm run test:e2e uses installed Microsoft Edge and starts a temporary API on port 3107 against the configured development database. Build first. It only probes connectivity.
+- npm run test:e2e uses installed Microsoft Edge and starts a temporary API on port 3107 against the configured development database. Build first. The tests create and delete a synthetic account. Use an isolated development database only.
 - Server settings live in .env. The default bind address is loopback. Do not expose this development application publicly.
 
 See [architecture](docs/ARCHITECTURE.md), [database design](docs/DATABASE.md) and [decision history](docs/DECISIONS.md).
+
+## Try accounts locally
+
+Open http://127.0.0.1:3000/ after starting the API. The connectivity check is at /system. On a new checkout, populate SESSION_SECRET in .env with a long random value before starting. Keep this file private.
+
+1. Choose Create account and enter an email you control. In local development without SMTP, open the newest text file in .local/mail inside this checkout. Paste its full link into the browser. This file represents a development email. Keep the link private and delete the file after use.
+2. Choose a username and a password of at least 15 characters, at most 72 UTF-8 bytes. Sign in and try updating your bio. Password changes invalidate sessions.
+3. Forgot password uses the same mailbox. Registration links last 24 hours and recovery links last 15 minutes. Links are single use. Keep the form open until you finish.
+4. For live integrations use a matching APP_ORIGIN, Google web client credentials and the callback path /api/v1/auth/google/callback. Google linking requires the same verified email and recent confirmation. SMTP_URL and MAIL_FROM enable real delivery. Leave them unset for local review.
+
+Do not deploy this development setup. Verify provider callbacks, real mail delivery, trusted proxy configuration, rate limits and secrets before launch.

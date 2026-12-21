@@ -1,8 +1,11 @@
+import helmet from "helmet";
+import type { Router } from "express";
 import express from "express";
 import { health } from "@fr/shared";
 import { fileURLToPath } from "node:url";
-export function createApp(probe: () => Promise<unknown>) {
+export function createApp(probe: () => Promise<unknown>, accounts?: Router) {
   const app = express();
+  app.use(helmet());
   app.disable("x-powered-by");
   app.get("/api/v1/health", async (_req, res) => {
     res.set("Cache-Control", "no-store");
@@ -13,6 +16,7 @@ export function createApp(probe: () => Promise<unknown>) {
       res.status(503).json({ data: health.parse({ status: "unavailable" }) });
     }
   });
+  if (accounts) app.use("/api/v1", accounts);
   app.use("/api", (_req, res) => {
     res
       .status(404)

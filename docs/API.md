@@ -46,22 +46,22 @@ A fractional rating produces 422. Preserve the draft on the client.
 | Access | Method and path | Input and result |
 |---|---|---|
 | G | GET /session | Member summary or null and csrfToken. Never cache. |
-| G | POST /auth/register | email, username, password. Generic 202. Send verification for eligible registrations. |
-| G | POST /auth/verify | token. Activate verified identity, then require login. |
-| G | POST /auth/login | email, password. Rotated session and member summary. |
-| G | POST /auth/google/start | Optional internal returnTo. Return provider authorization URL. |
+| G | POST /auth/register | email only. Generic 202. Send verification for eligible registrations. |
+| G | POST /auth/verify | token, username and password. Create verified member, then require login. |
+| G | POST /auth/login | email, password. Rotated session, 204. Refresh GET /session. |
+| G | POST /auth/google/start | Form POST with csrf. Redirect to provider. Signed-in members confirm identity. |
 | G | GET /auth/google/callback | Validate code, state and pending intent. Redirect to internal destination or username setup. |
 | G | POST /auth/google/complete | Pending verified Google identity plus chosen username. Finish registration. |
 | M | POST /me/reauth | Confirm local password or use Google start with reauthentication intent. |
-| M | POST /me/identities/google/start | Recent confirmation required. Return linking URL. Callback binds to same member. |
+| M | POST /me/identities/google/start | Recent confirmation required. Form POST with csrf redirects to provider. Callback binds to same member. |
 | M | POST /me/identities/local | Recent confirmation, verified account email and new password. Reject existing local identity. |
 | G | POST /auth/forgot-password | email. Same 202 response for all eligible and ineligible requests. |
 | G | POST /auth/reset-password | token, newPassword. Revoke sessions, return 204. |
 | M | POST /me/password | currentPassword, newPassword. Revoke sessions and require login. |
 | M | POST /auth/logout | Destroy current session, clear cookie, return 204. |
 | G | GET /members/:id | Public profile and permitted counts only. |
-| M | GET, PATCH /me | Private profile. Edit username, bio, avatarId or coverId. |
-| M | DELETE /me | Recent confirmation and explicit confirmation header X-Confirm-Delete: yes. Revoke access and queue deletion, 202. |
+| M | GET, PATCH /me | Private profile. Send username and bio together. Image fields follow in M3. |
+| M | DELETE /me | Recent confirmation and explicit confirmation header X-Confirm-Delete: yes. Delete member data and revoke sessions, 204. Extend cleanup as dependent tables arrive. |
 
 ### Catalogue and discovery
 

@@ -137,3 +137,7 @@ For Taste Match join active ratings on canonical title for two different members
 ## Implementation boundary
 
 Design migration order by dependencies. Create members without image references first, create images, then add avatar and cover foreign keys. Apply catalogue and review tables before dependent library, community and moderation tables. Introduce later-release tables with their features, preserving dated activity from launch. Exercise uniqueness, foreign keys, concurrent writes, rollback and deletion against an isolated PostgreSQL database during implementation. These are planned checks, not executed database tests.
+
+## M2 implementation notes
+
+Local registration verifies an address before creating the member. The token table stores a digest, normalized email, purpose and expiry. Consume tokens by deleting them transactionally. Each member has a version counter to invalidate obsolete sessions. The PostgreSQL session store indexes the uid inside its JSON payload. See the accounts migration for the initial subset of fields. Profile images and dependent content are deferred to their owning milestones.

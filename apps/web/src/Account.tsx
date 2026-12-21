@@ -1,0 +1,330 @@
+import { useState, useEffect, type FormEvent } from "react";
+import styles from "./Account.module.css";
+type Member = {
+  id: string;
+  username: string;
+  email: string;
+  bio: string;
+  local: boolean;
+  google: boolean;
+};
+type Session = {
+  member: Member | null;
+  google: boolean;
+  pending: boolean;
+  csrfToken: string;
+};
+window.addEventListener("hashchange", () => {
+  if (/^#(register|reset)=/.test(location.hash)) location.reload();
+});
+const fragment = new URLSearchParams(location.hash.slice(1));
+const token = fragment.get("register") || fragment.get("reset");
+if (token) history.replaceState(null, "", location.pathname);
+const labels = {
+  login: "Welcome back",
+  register: "Join FanReviewz",
+  verify: "Create your profile",
+  forgot: "Forgot password?",
+  reset: "Set a new password",
+  google: "Choose a username",
+  profile: "Your profile",
+  password: "Change password",
+  confirm: "Confirm your identity",
+  remove: "Delete account",
+  add: "Add a password",
+};
+type Mode = keyof typeof labels;
+const first: Mode = fragment.has("register")
+  ? "verify"
+  : fragment.has("reset")
+    ? "reset"
+    : "login";
+const endpoints: Record<Mode, string> = {
+  login: "auth/login",
+  verify: "auth/verify",
+  register: "auth/register",
+  forgot: "auth/forgot-password",
+  reset: "auth/reset-password",
+  profile: "me",
+  google: "auth/google/complete",
+  password: "me/password",
+  confirm: "me/reauth",
+  remove: "me",
+  add: "me/identities/local",
+};
+export function Account() {
+  const [mode, setMode] = useState<Mode>(first),
+    [session, setSession] = useState<Session>(),
+    [busy, setBusy] = useState(false);
+  const [note, message] = useState(
+    location.search.includes("auth=failed")
+      ? "Google sign-in failed. Check the linked account."
+      : "",
+  );
+  const user = session?.member;
+  function open(m: Mode) {
+    setMode(m);
+    message("");
+  }
+  async function refresh(target?: Mode) {
+    const r = await fetch("/api/v1/session", { cache: "no-store" });
+    if (!r.ok) throw Error("Session expired. Reload to continue.");
+    const s: Session = (await r.json()).data;
+    setSession(s);
+    setMode(target ?? (s.pending ? "google" : s.member ? "profile" : "login"));
+  }
+  useEffect(() => {
+    refresh(token ? first : undefined).catch((e) => message(e.message));
+  }, []);
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    if (!session || busy) return;
+    const form = e.currentTarget;
+    const body = Object.fromEntries(new FormData(form));
+    if (mode === "verify" || mode === "reset") body.token = token ?? "";
+    if (typeof body.username === "string") body.username = body.username.trim();
+    for (const k of ["password", "newPassword", "currentPassword"]) {
+      const v = body[k];
+      if (
+        typeof v === "string" &&
+        (Array.from(v).length < 15 || new TextEncoder().encode(v).length > 72)
+      )
+        return message(
+          "Use at least 15 characters and at most 72 UTF-8 bytes.",
+        );
+    }
+    setBusy(true);
+    message("");
+    try {
+      const logout = (e.nativeEvent as SubmitEvent).submitter?.id === "logout";
+      const r = await fetch(
+        "/api/v1/" + (logout ? "auth/logout" : endpoints[mode]),
+        {
+          method: logout
+            ? "POST"
+            : mode === "profile"
+              ? "PATCH"
+              : mode === "remove"
+                ? "DELETE"
+                : "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": session.csrfToken,
+            ...(mode === "remove" ? { "X-Confirm-Delete": "yes" } : {}),
+          },
+          body: JSON.stringify(logout ? {} : body),
+        },
+      );
+      if (!r.ok) throw Error((await r.json()).error.message);
+      form.reset();
+      await refresh();
+      if (!logout)
+        message(
+          (
+            {
+              register: "Check your email for a link to finish registration.",
+              forgot: "If eligible, you will receive a reset link.",
+              verify: "Profile created. Sign in below.",
+              reset: "Password reset. Sign in again.",
+              profile: "Profile saved.",
+              confirm: "Identity confirmed.",
+              remove: "Account deleted.",
+              password: "Password changed. Sign in again.",
+              add: "Password added. Sign in again.",
+            } as Partial<Record<Mode, string>>
+          )[mode] || "",
+        );
+    } catch (err) {
+      message(err instanceof Error ? err.message : "Please try again.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  const link = (m: Mode, t: string) => (
+    <button
+      type="button"
+      disabled={busy}
+      className={styles.link}
+      onClick={() => open(m)}
+    >
+      {t}
+    </button>
+  );
+  const field = (name: string, label: string, kind: string, auto: string) => (
+    <label>
+      {label}
+      <input name={name} type={kind} required autoComplete={auto} />
+    </label>
+  );
+  const google = (linking = false) => (
+    <form
+      method="post"
+      action={
+        "/api/v1/" +
+        (linking ? "me/identities/google/start" : "auth/google/start")
+      }
+    >
+      <input type="hidden" name="csrf" value={session?.csrfToken} />
+      <button className={styles.alt}>
+        {linking ? "Link Google account" : "Continue with Google"}
+      </button>
+    </form>
+  );
+  return (
+    <main className={styles.page}>
+      <aside>
+        <div className={styles.brand}>
+          <svg viewBox="0 0 32 32" width="34" aria-hidden="true">
+            <path
+              fill="#ff6b35"
+              d="M1 4Q1 1 5 1H27Q31 1 31 5V22Q31 26 27 26H13L4 32V26Q1 26 1 22Z"
+            />
+            <path fill="#0d0f14" d="M12 7L23 14 12 21Z" />
+          </svg>
+          Fan<span>Reviewz</span>
+        </div>
+        <div className={styles.planet} />
+        <div className={styles.terrain} />
+        <div className={styles.copy}>
+          <small>THE FANREVIEWZ COMMUNITY</small>
+          <h2>
+            Real fans.
+            <br />
+            Honest reviews.
+          </h2>
+        </div>
+      </aside>
+      <section>
+        <div className={styles.content}>
+          <h1>{labels[mode]}</h1>
+          {!session && !note && <p>Connecting…</p>}
+          {session && (
+            <>
+              {mode === "login" && (
+                <p>Sign in to share your take on what you watch.</p>
+              )}
+              {mode === "register" && (
+                <p>
+                  Verify your email first, then choose a username and password.
+                </p>
+              )}
+              {mode === "forgot" && (
+                <p>Enter your email to request a single-use reset link.</p>
+              )}
+              {mode === "profile" && <p>{user?.email}</p>}
+              {mode === "remove" && (
+                <p>
+                  This permanently deletes your account. Confirm your identity
+                  before continuing.
+                </p>
+              )}
+              <form key={mode + (user?.username || "")} onSubmit={submit}>
+                {["login", "register", "forgot"].includes(mode) &&
+                  field("email", "Email", "email", "email")}
+                {["verify", "profile", "google"].includes(mode) && (
+                  <label>
+                    Username
+                    <input
+                      name="username"
+                      required
+                      pattern="[A-Za-z0-9_]+"
+                      minLength={3}
+                      maxLength={30}
+                      defaultValue={user?.username}
+                      autoComplete="username"
+                    />
+                    <small>3–30 letters, numbers or underscores</small>
+                  </label>
+                )}
+                {mode === "profile" && (
+                  <label>
+                    Bio
+                    <textarea
+                      name="bio"
+                      maxLength={240}
+                      defaultValue={user?.bio}
+                      rows={3}
+                    />
+                  </label>
+                )}
+                {["login", "confirm", "password"].includes(mode) &&
+                  field(
+                    mode === "password" ? "currentPassword" : "password",
+                    mode === "password" ? "Current password" : "Password",
+                    "password",
+                    "current-password",
+                  )}
+                {["verify", "reset", "password", "add"].includes(mode) && (
+                  <>
+                    {field(
+                      mode === "password" || mode === "add"
+                        ? "newPassword"
+                        : "password",
+                      "New password",
+                      "password",
+                      "new-password",
+                    )}
+                    <small>At least 15 characters, up to 72 UTF-8 bytes.</small>
+                  </>
+                )}
+                {mode === "login" && link("forgot", "Forgot password?")}
+                <button disabled={busy} className={styles.primary}>
+                  {busy
+                    ? "Please wait…"
+                    : ((
+                        {
+                          login: "Sign in",
+                          register: "Send verification link",
+                          forgot: "Send reset link",
+                          profile: "Save profile",
+                          verify: "Create account",
+                          reset: "Reset password",
+                          google: "Finish registration",
+                          remove: "Permanently delete account",
+                        } as Partial<Record<Mode, string>>
+                      )[mode] ?? labels[mode])}
+                </button>
+                {mode === "profile" && (
+                  <button className={styles.alt} formNoValidate id="logout">
+                    Sign out
+                  </button>
+                )}
+              </form>
+              {session.google &&
+                (["login", "register"].includes(mode) ||
+                  (mode === "profile" && user?.google)) &&
+                google()}
+              {mode === "profile" &&
+                session.google &&
+                !user?.google &&
+                google(true)}
+              <div className={styles.links}>
+                {mode === "login" ? (
+                  <>New here? {link("register", "Create account")}</>
+                ) : mode === "profile" ? (
+                  <>
+                    {user?.local ? (
+                      <>
+                        {link("confirm", "Confirm identity")}
+                        {link("password", "Change password")}
+                      </>
+                    ) : (
+                      link("add", "Add password")
+                    )}
+                    {link("remove", "Delete account")}
+                  </>
+                ) : (
+                  link(
+                    user ? "profile" : "login",
+                    user ? "Back to profile" : "Back to sign in",
+                  )
+                )}
+              </div>
+            </>
+          )}
+          {note && <p role="alert">{note}</p>}
+        </div>
+      </section>
+    </main>
+  );
+}

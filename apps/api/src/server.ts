@@ -1,3 +1,4 @@
+import { accounts } from "./accounts.js";
 import { Pool } from "pg";
 import { z } from "zod";
 import { createApp } from "./app.js";
@@ -22,10 +23,11 @@ const pool = new Pool({
   query_timeout: 4000,
 });
 pool.on("error", () => console.error("Database connection interrupted"));
-const server = createApp(() => pool.query("SELECT 1")).listen(
-  config.data.PORT,
-  process.env.HOST ?? "127.0.0.1",
-  () => console.log("FanReviewz listening on port", config.data.PORT),
+const server = createApp(
+  () => pool.query("SELECT 1"),
+  accounts(pool, config.data.PORT),
+).listen(config.data.PORT, process.env.HOST ?? "127.0.0.1", () =>
+  console.log("FanReviewz listening on port", config.data.PORT),
 );
 for (const signal of ["SIGINT", "SIGTERM"])
   process.once(signal, () => server.close(() => void pool.end()));
