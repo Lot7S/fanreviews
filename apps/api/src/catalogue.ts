@@ -1,0 +1,556 @@
+import { Router } from "express";
+import type { Pool } from "pg";
+import { z } from "zod";
+import multer from "multer";
+import sharp from "sharp";
+import { v2 as cloudinary } from "cloudinary";
+import { randomUUID } from "node:crypto";
+import { rateLimit } from "express-rate-limit";
+import { sharedRateStore } from "./rate-store.js";
+
+const titleSchema = z.strictObject({
+  name: z.string().trim().min(1).max(200),
+  releaseYear: z.number().int().min(1888).max(2100).nullable(),
+  format: z.enum(["movie", "series"]),
+  classifications: z
+    .array(z.enum(["anime", "documentary", "animation"]))
+    .max(3)
+    .refine((a) => new Set(a).size === a.length),
+  genres: z.array(z.string().trim().min(1).max(40)).max(10).default([]),
+  synopsis: z.string().trim().max(2000),
+  confirmDistinct: z.boolean().default(false),
+});
+
+export function catalogue(pool: Pool) {
+  const router = Router();
+  const submissions = rateLimit({
+    windowMs: 3600000,
+    limit: 10,
+    store: sharedRateStore(pool, "title-submissions", 3600000),
+    keyGenerator: (req) => req.session.uid || "anonymous",
+    message: {
+      error: { message: "Submission limit reached. Try again later." },
+    },
+  });
+  const uploads = rateLimit({
+    windowMs: 3600000,
+    limit: 10,
+    store: sharedRateStore(pool, "poster-uploads", 3600000),
+    keyGenerator: (req) => req.session.uid || "anonymous",
+    message: { error: { message: "Upload limit reached. Try again later." } },
+  });
+  router.use((req, res, next) =>
+    req.method === "POST" &&
+    (req.path === "/titles" || req.path === "/titles/import") &&
+    req.session.uid
+      ? submissions(req, res, next)
+      : next(),
+  );
+  router.use("/titles/:id/poster", (req, res, next) =>
+    req.method === "POST" && req.session.uid ? uploads(req, res, next) : next(),
+  );
+  router.get("/catalogue/tmdb", async (req, res) => {
+    if (!req.session.uid || !res.locals.member)
+      return res.status(401).json({ error: { message: "Sign in first." } });
+    const query =
+      typeof req.query.q === "string" ? req.query.q.trim().slice(0, 100) : "";
+    if (!query)
+      return res.status(422).json({ error: { message: "Enter a title." } });
+    if (!process.env.TMDB_READ_TOKEN)
+      return res
+        .status(503)
+        .json({ error: { message: "TMDB search is not configured yet." } });
+    try {
+      const response = await fetch(
+        `https://api.themoviedb.org/3/search/multi?query=${encodeURIComponent(query)}`,
+        {
+          headers: { Authorization: `Bearer ${process.env.TMDB_READ_TOKEN}` },
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+      if (!response.ok) throw new Error("provider error");
+      const data = (await response.json()) as {
+        results: Array<{
+          id: number;
+          media_type: string;
+          title?: string;
+          name?: string;
+          release_date?: string;
+          first_air_date?: string;
+          poster_path?: string;
+        }>;
+      };
+      return res.json({
+        data: data.results
+          .filter((t) => t.media_type === "movie" || t.media_type === "tv")
+          .slice(0, 20)
+          .map((t) => ({
+            id: t.id,
+            mediaType: t.media_type,
+            name: t.title || t.name,
+            year: (t.release_date || t.first_air_date || "").slice(0, 4),
+            poster:
+              t.poster_path && /^\/[a-zA-Z0-9_.-]+$/.test(t.poster_path)
+                ? `https://image.tmdb.org/t/p/w92${t.poster_path}`
+                : null,
+          })),
+      });
+    } catch {
+      return res.status(503).json({
+        error: {
+          message: "TMDB is unavailable. You can add a title manually.",
+        },
+      });
+    }
+  });
+  router.post("/titles/import", async (req, res) => {
+    if (!req.session.uid || !res.locals.member)
+      return res.status(401).json({ error: { message: "Sign in first." } });
+    const parsed = z
+      .strictObject({
+        id: z.number().int().positive(),
+        mediaType: z.enum(["movie", "tv"]),
+        confirmDistinct: z.boolean().default(false),
+      })
+      .safeParse(req.body);
+    if (!parsed.success)
+      return res.status(422).json({ error: { message: "Invalid title." } });
+    if (!process.env.TMDB_READ_TOKEN)
+      return res
+        .status(503)
+        .json({ error: { message: "TMDB is not configured yet." } });
+    const { id, mediaType } = parsed.data;
+    try {
+      const response = await fetch(
+        `https://api.themoviedb.org/3/${mediaType}/${id}`,
+        {
+          headers: { Authorization: `Bearer ${process.env.TMDB_READ_TOKEN}` },
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+      if (!response.ok) throw new Error("provider error");
+      const t = (await response.json()) as {
+        title?: string;
+        name?: string;
+        overview?: string;
+        release_date?: string;
+        first_air_date?: string;
+        poster_path?: string;
+        status?: string;
+        genres?: Array<{ id: number; name?: string }>;
+        origin_country?: string[];
+        original_language?: string;
+      };
+      const name = (t.title || t.name || "").slice(0, 200);
+      if (!name.trim()) throw new Error("missing title");
+      const year = Number(
+        (t.release_date || t.first_air_date || "").slice(0, 4),
+      );
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
+        await client.query("SELECT pg_advisory_xact_lock(hashtext($1))", [
+          `tmdb:${mediaType}:${id}`,
+        ]);
+        const existing = await client.query(
+          "SELECT title_id FROM fanreviewz.external_titles WHERE provider='tmdb' AND media_type=$1 AND external_id=$2",
+          [mediaType, String(id)],
+        );
+        if (existing.rowCount) {
+          await client.query("COMMIT");
+          return res.json({ data: { id: existing.rows[0].title_id } });
+        }
+        await client.query(
+          "SELECT pg_advisory_xact_lock(hashtext(regexp_replace(lower(trim($1)), '[^[:alnum:]]+', '', 'g') || ':' || $2))",
+          [name, mediaType === "tv" ? "series" : "movie"],
+        );
+        const matches = await client.query(
+          "SELECT id, name, release_year, format FROM fanreviewz.titles WHERE regexp_replace(lower(trim(name)), '[^[:alnum:]]+', '', 'g') = regexp_replace(lower(trim($1)), '[^[:alnum:]]+', '', 'g') AND format=$2 AND (release_year=$3 OR release_year IS NULL OR $3::integer IS NULL) LIMIT 10",
+          [
+            name,
+            mediaType === "tv" ? "series" : "movie",
+            year >= 1888 && year <= 2100 ? year : null,
+          ],
+        );
+        if (matches.rowCount && !parsed.data.confirmDistinct) {
+          await client.query("ROLLBACK");
+          return res.status(409).json({
+            error: {
+              message: "A similar title already exists.",
+              matches: matches.rows,
+            },
+          });
+        }
+        const genres = t.genres ?? [];
+        const classifications = [
+          ...(genres.some((g) => g.id === 16) ? ["animation"] : []),
+          ...(genres.some((g) => g.id === 16) &&
+          (t.original_language === "ja" || t.origin_country?.includes("JP"))
+            ? ["anime"]
+            : []),
+          ...(genres.some((g) => g.id === 99) ? ["documentary"] : []),
+        ];
+        const poster =
+          t.poster_path && /^\/[a-zA-Z0-9_.-]+$/.test(t.poster_path)
+            ? `https://image.tmdb.org/t/p/w500${t.poster_path}`
+            : null;
+        const added = await client.query(
+          "INSERT INTO fanreviewz.titles(name,release_year,format,synopsis,poster_url,verification,submitted_by,classifications,production_status,genres) VALUES($1,$2,$3,$4,$5,'verified',$6,$7,$8,$9) RETURNING id",
+          [
+            name,
+            year >= 1888 && year <= 2100 ? year : null,
+            mediaType === "tv" ? "series" : "movie",
+            (t.overview || "").slice(0, 2000),
+            poster,
+            req.session.uid,
+            classifications,
+            t.status?.slice(0, 100) || null,
+            genres
+              .map((g) => g.name?.trim())
+              .filter((g): g is string => !!g)
+              .map((g) => g.slice(0, 40))
+              .slice(0, 10),
+          ],
+        );
+        await client.query(
+          "INSERT INTO fanreviewz.external_titles VALUES('tmdb',$1,$2,$3)",
+          [mediaType, String(id), added.rows[0].id],
+        );
+        await client.query("COMMIT");
+        return res.status(201).json({ data: added.rows[0] });
+      } catch (e) {
+        await client.query("ROLLBACK");
+        throw e;
+      } finally {
+        client.release();
+      }
+    } catch {
+      return res.status(503).json({
+        error: { message: "Could not import this title. Try again." },
+      });
+    }
+  });
+  const upload = multer({
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  });
+  router.post(
+    "/titles/:id/poster",
+    (req, res, next) => {
+      if (!req.session.uid || !res.locals.member)
+        return res.status(401).json({ error: { message: "Sign in first." } });
+      return next();
+    },
+    (req, res, next) =>
+      upload.single("poster")(req, res, (error) => {
+        if (error)
+          return res.status(400).json({
+            error: { message: "Choose one image no larger than 5 MB." },
+          });
+        return next();
+      }),
+    async (req, res) => {
+      if (!req.session.uid || !res.locals.member)
+        return res.status(401).json({ error: { message: "Sign in first." } });
+      if (
+        typeof req.params.id !== "string" ||
+        !/^\d{1,18}$/.test(req.params.id) ||
+        !req.file
+      )
+        return res
+          .status(422)
+          .json({ error: { message: "Choose a poster image." } });
+      if (!process.env.CLOUDINARY_URL)
+        return res.status(503).json({
+          error: { message: "Poster uploads are not configured yet." },
+        });
+      const owned = await pool.query(
+        "SELECT id FROM fanreviewz.titles WHERE id=$1 AND submitted_by=$2 AND poster_url IS NULL",
+        [req.params.id, req.session.uid],
+      );
+      if (!owned.rowCount)
+        return res
+          .status(404)
+          .json({ error: { message: "Title unavailable." } });
+      try {
+        const image = sharp(req.file.buffer, {
+          limitInputPixels: 20000000,
+          animated: true,
+        });
+        const meta = await image.metadata();
+        if (
+          !["jpeg", "png", "webp"].includes(meta.format || "") ||
+          (meta.pages || 1) > 1
+        )
+          return res.status(415).json({
+            error: { message: "Use a non-animated JPEG, PNG or WebP image." },
+          });
+        const encoded = await image
+          .rotate()
+          .resize({
+            width: 2000,
+            height: 2000,
+            fit: "inside",
+            withoutEnlargement: true,
+          })
+          .webp()
+          .toBuffer();
+        const publicId = `fanreviewz/${randomUUID()}`;
+        const result = await new Promise<{ secure_url: string }>(
+          (resolve, reject) => {
+            const stream = cloudinary.uploader.upload_stream(
+              {
+                public_id: publicId,
+                asset_folder: "fanreviewz",
+                resource_type: "image",
+              },
+              (error, value) =>
+                error || !value ? reject(error) : resolve(value),
+            );
+            stream.end(encoded);
+          },
+        );
+        const updated = await pool.query(
+          "UPDATE fanreviewz.titles SET poster_url=$1 WHERE id=$2 AND submitted_by=$3 AND poster_url IS NULL",
+          [result.secure_url, req.params.id, req.session.uid],
+        );
+        if (!updated.rowCount) {
+          await cloudinary.uploader.destroy(publicId);
+          return res.status(409).json({
+            error: { message: "Title changed. Refresh and try again." },
+          });
+        }
+        return res.status(201).json({ data: { url: result.secure_url } });
+      } catch (error) {
+        const providerStatus =
+          typeof error === "object" && error !== null && "http_code" in error
+            ? error.http_code
+            : undefined;
+        console.error("Poster upload failed", {
+          titleId: req.params.id,
+          errorType: error instanceof Error ? error.name : "unknown",
+          providerStatus,
+        });
+        return res.status(422).json({
+          error: {
+            message:
+              typeof providerStatus === "number"
+                ? `Cloudinary rejected the poster (HTTP ${providerStatus}). Check the image and upload permissions, then try again.`
+                : "The image could not be processed or sent to Cloudinary. Use a non-animated JPEG, PNG or WebP under 5 MB and try again.",
+          },
+        });
+      }
+    },
+  );
+  router.get("/titles", async (req, res) => {
+    const q =
+      typeof req.query.q === "string" ? req.query.q.trim().slice(0, 100) : "";
+    const escaped = q.replace(/[\\%_]/g, "\\$&");
+    const category =
+      typeof req.query.category === "string" ? req.query.category : "all";
+    if (
+      !["all", "movie", "series", "anime", "documentary", "animation"].includes(
+        category,
+      )
+    )
+      return res.status(422).json({ error: { message: "Invalid category." } });
+    const filters = z
+      .object({
+        sort: z
+          .enum(["recent", "highest", "mostRated", "mostReviewed"])
+          .default("recent"),
+        year: z.coerce.number().int().min(1888).max(2100).optional(),
+        genre: z.string().trim().min(1).max(40).optional(),
+        minScore: z.coerce.number().min(0).max(100).optional(),
+      })
+      .safeParse(req.query);
+    if (!filters.success)
+      return res
+        .status(422)
+        .json({ error: { message: "Invalid discovery filters." } });
+    const f = filters.data;
+    const ordering = {
+      recent: "t.created_at DESC,t.id ASC",
+      highest:
+        "(s.score_sum + 50 * platform.mean) / (s.rating_count + 50) DESC,s.rating_count DESC,t.id ASC",
+      mostRated: "s.rating_count DESC,t.id ASC",
+      mostReviewed: "s.written_count DESC,t.id ASC",
+    }[f.sort];
+    const result = await pool.query(
+      `WITH platform AS (SELECT avg(r.score) AS mean FROM fanreviewz.reviews r JOIN fanreviewz.members m ON m.id=r.member_id AND m.state='active' JOIN fanreviewz.titles t ON t.id=r.title_id AND t.verification='verified' AND t.merged_into IS NULL AND t.removed_at IS NULL WHERE r.state='active') SELECT t.id,t.name,t.release_year,t.format,t.classifications,t.genres,t.synopsis,t.poster_url,t.verification,t.production_status,s.average_score::float8,s.rating_count,s.written_count FROM fanreviewz.titles t CROSS JOIN platform CROSS JOIN LATERAL (SELECT avg(r.score) AS average_score,coalesce(sum(r.score),0) AS score_sum,count(*)::integer AS rating_count,count(r.body)::integer AS written_count FROM fanreviewz.reviews r JOIN fanreviewz.members m ON m.id=r.member_id AND m.state='active' WHERE r.title_id=t.id AND r.state='active') s WHERE t.name ILIKE $1 ESCAPE '\\' AND ($2='all' OR t.format=$2 OR $2=ANY(t.classifications)) AND t.merged_into IS NULL AND t.removed_at IS NULL AND ($3::int IS NULL OR t.release_year=$3) AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM unnest(t.genres) g WHERE lower(g)=lower($4))) AND ($5::numeric IS NULL OR s.average_score >= $5) AND ($6='recent' OR t.verification='verified') AND ($6<>'highest' OR (s.rating_count>=10 AND platform.mean IS NOT NULL)) AND ($6<>'mostRated' OR s.rating_count>0) AND ($6<>'mostReviewed' OR s.written_count>0) ORDER BY ${ordering} LIMIT 50`,
+      [
+        `%${escaped}%`,
+        category,
+        f.year ?? null,
+        f.genre ?? null,
+        f.minScore ?? null,
+        f.sort,
+      ],
+    );
+    return res.json({ data: result.rows });
+  });
+  router.get("/titles/:id", async (req, res) => {
+    if (!/^\d{1,18}$/.test(req.params.id))
+      return res.status(404).json({ error: { message: "Title not found." } });
+    const result = await pool.query(
+      "SELECT t.id,t.name,t.release_year,t.format,t.classifications,t.genres,t.synopsis,t.poster_url,t.verification,t.production_status,t.submitted_by,s.average_score,s.rating_count,s.written_count FROM fanreviewz.titles t LEFT JOIN LATERAL (SELECT avg(r.score)::float8 AS average_score,count(*)::integer AS rating_count,count(r.body)::integer AS written_count FROM fanreviewz.reviews r JOIN fanreviewz.members m ON m.id=r.member_id AND m.state='active' WHERE r.title_id=t.id AND r.state='active') s ON true WHERE t.id=COALESCE((SELECT merged_into FROM fanreviewz.titles WHERE id=$1),$1) AND t.merged_into IS NULL AND t.removed_at IS NULL",
+      [req.params.id],
+    );
+    if (!result.rows[0])
+      return res.status(404).json({ error: { message: "Title not found." } });
+    const title = result.rows[0];
+    const { submitted_by, ...publicTitle } = title;
+    return res.json({
+      data: {
+        ...publicTitle,
+        can_upload_poster:
+          Boolean(req.session.uid) &&
+          String(req.session.uid) === String(submitted_by) &&
+          !title.poster_url,
+      },
+    });
+  });
+  router.get("/titles/:id/seasons", async (req, res) => {
+    if (!/^\d{1,18}$/.test(req.params.id))
+      return res.status(404).json({ error: { message: "Title not found." } });
+    const result = await pool.query(
+      "SELECT t.format, e.external_id FROM fanreviewz.titles t LEFT JOIN fanreviewz.external_titles e ON e.title_id=t.id AND e.provider='tmdb' AND e.media_type='tv' WHERE t.id=$1",
+      [req.params.id],
+    );
+    if (!result.rows[0])
+      return res.status(404).json({ error: { message: "Title not found." } });
+    const title = result.rows[0];
+    if (title.format !== "series" || !title.external_id)
+      return res.json({ data: [] });
+    if (!process.env.TMDB_READ_TOKEN)
+      return res.status(503).json({
+        error: { message: "Series information is temporarily unavailable." },
+      });
+    try {
+      const response = await fetch(
+        `https://api.themoviedb.org/3/tv/${encodeURIComponent(title.external_id)}`,
+        {
+          headers: { Authorization: `Bearer ${process.env.TMDB_READ_TOKEN}` },
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+      if (!response.ok) throw Error("provider unavailable");
+      const data = (await response.json()) as {
+        seasons?: Array<{
+          season_number: number;
+          name: string;
+          episode_count: number;
+        }>;
+      };
+      return res.json({
+        data: (data.seasons ?? []).map((s) => ({
+          number: s.season_number,
+          name: s.name,
+          episodeCount: s.episode_count,
+        })),
+      });
+    } catch {
+      return res.status(503).json({
+        error: { message: "Series information is temporarily unavailable." },
+      });
+    }
+  });
+  router.get("/titles/:id/seasons/:number/episodes", async (req, res) => {
+    if (
+      !/^\d{1,18}$/.test(req.params.id) ||
+      !/^\d{1,4}$/.test(req.params.number)
+    )
+      return res.status(404).json({ error: { message: "Season not found." } });
+    const result = await pool.query(
+      "SELECT e.external_id FROM fanreviewz.titles t JOIN fanreviewz.external_titles e ON e.title_id=t.id AND e.provider='tmdb' AND e.media_type='tv' WHERE t.id=$1 AND t.format='series'",
+      [req.params.id],
+    );
+    if (!result.rows[0])
+      return res.status(404).json({ error: { message: "Season not found." } });
+    if (!process.env.TMDB_READ_TOKEN)
+      return res.status(503).json({
+        error: { message: "Episode information is temporarily unavailable." },
+      });
+    try {
+      const response = await fetch(
+        `https://api.themoviedb.org/3/tv/${encodeURIComponent(result.rows[0].external_id)}/season/${req.params.number}`,
+        {
+          headers: { Authorization: `Bearer ${process.env.TMDB_READ_TOKEN}` },
+          signal: AbortSignal.timeout(8000),
+        },
+      );
+      if (!response.ok) throw Error("provider unavailable");
+      const data = (await response.json()) as {
+        episodes?: Array<{
+          episode_number: number;
+          name: string;
+          air_date?: string;
+        }>;
+      };
+      return res.json({
+        data: (data.episodes ?? []).map((e) => ({
+          number: e.episode_number,
+          name: e.name,
+          airDate: e.air_date || null,
+        })),
+      });
+    } catch {
+      return res.status(503).json({
+        error: { message: "Episode information is temporarily unavailable." },
+      });
+    }
+  });
+  router.post("/titles", async (req, res) => {
+    if (!req.session.uid || !res.locals.member)
+      return res
+        .status(401)
+        .json({ error: { message: "Sign in to add a title." } });
+    const parsed = titleSchema.safeParse(req.body);
+    if (!parsed.success)
+      return res
+        .status(422)
+        .json({ error: { message: "Check the title details." } });
+    const t = parsed.data;
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtext(regexp_replace(lower(trim($1)), '[^[:alnum:]]+', '', 'g') || ':' || $2))",
+        [t.name, t.format],
+      );
+      const matches = await client.query(
+        "SELECT id, name, release_year, format FROM fanreviewz.titles WHERE regexp_replace(lower(trim(name)), '[^[:alnum:]]+', '', 'g') = regexp_replace(lower(trim($1)), '[^[:alnum:]]+', '', 'g') AND format=$2 AND (release_year=$3 OR release_year IS NULL OR $3::integer IS NULL) LIMIT 10",
+        [t.name, t.format, t.releaseYear],
+      );
+      if (matches.rowCount && !t.confirmDistinct) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: {
+            message: "A similar title already exists.",
+            matches: matches.rows,
+          },
+        });
+      }
+      const result = await client.query(
+        "INSERT INTO fanreviewz.titles(name, release_year, format, classifications, synopsis, submitted_by, genres) VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING id",
+        [
+          t.name,
+          t.releaseYear,
+          t.format,
+          t.classifications,
+          t.synopsis,
+          req.session.uid,
+          t.genres,
+        ],
+      );
+      await client.query("COMMIT");
+      return res.status(201).json({ data: result.rows[0] });
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+  return router;
+}

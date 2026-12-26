@@ -1,6 +1,11 @@
 import { mkdir, writeFile } from "node:fs/promises";
 import { randomUUID } from "node:crypto";
 import nodemailer from "nodemailer";
+function smtpOptions(value: string) {
+ const url = new URL(value);
+ if (!["smtp:", "smtps:"].includes(url.protocol)) throw Error("Invalid SMTP protocol");
+ return { host: url.hostname, port: Number(url.port || (url.protocol === "smtps:" ? 465 : 587)), secure: url.protocol === "smtps:", requireTLS: true, tls: { rejectUnauthorized: true, minVersion: "TLSv1.2" as const }, auth: { user: decodeURIComponent(url.username), pass: decodeURIComponent(url.password) } };
+}
 export async function deliver(
   origin: string,
   email: string,
@@ -14,7 +19,7 @@ export async function deliver(
   const text = subject + "\n" + origin + "/#" + purpose + "=" + token;
   if (process.env.SMTP_URL && process.env.MAIL_FROM) {
     await nodemailer
-      .createTransport(process.env.SMTP_URL)
+      .createTransport(smtpOptions(process.env.SMTP_URL))
       .sendMail({ from: process.env.MAIL_FROM, to: email, subject, text });
   } else if (
     process.env.NODE_ENV !== "production" &&

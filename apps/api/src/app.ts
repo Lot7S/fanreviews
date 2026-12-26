@@ -3,9 +3,34 @@ import type { Router } from "express";
 import express from "express";
 import { health } from "@fr/shared";
 import { fileURLToPath } from "node:url";
-export function createApp(probe: () => Promise<unknown>, accounts?: Router) {
+export function createApp(
+  probe: () => Promise<unknown>,
+  accounts?: Router,
+  catalogue?: Router,
+  reviews?: Router,
+  moderation?: Router,
+) {
   const app = express();
-  app.use(helmet());
+  if (process.env.NODE_ENV === "production") {
+    if (process.env.TRUST_PROXY_HOPS !== "1")
+      throw new Error("Set TRUST_PROXY_HOPS=1 only when exactly one trusted proxy fronts the app.");
+    app.set("trust proxy", 1);
+  }
+  app.use(
+    helmet({
+      referrerPolicy: { policy: "same-origin" },
+      contentSecurityPolicy: {
+        directives: {
+          formAction: ["'self'", "https://accounts.google.com"],
+          imgSrc: [
+            "'self'",
+            "https://image.tmdb.org",
+            "https://res.cloudinary.com",
+          ],
+        },
+      },
+    }),
+  );
   app.disable("x-powered-by");
   app.get("/api/v1/health", async (_req, res) => {
     res.set("Cache-Control", "no-store");
@@ -17,6 +42,9 @@ export function createApp(probe: () => Promise<unknown>, accounts?: Router) {
     }
   });
   if (accounts) app.use("/api/v1", accounts);
+  if (catalogue) app.use("/api/v1", catalogue);
+  if (reviews) app.use("/api/v1", reviews);
+  if (moderation) app.use("/api/v1", moderation);
   app.use("/api", (_req, res) => {
     res
       .status(404)

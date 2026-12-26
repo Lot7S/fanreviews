@@ -5,6 +5,7 @@ type Member = {
   username: string;
   email: string;
   bio: string;
+  role: string;
   local: boolean;
   google: boolean;
 };
@@ -19,7 +20,6 @@ window.addEventListener("hashchange", () => {
 });
 const fragment = new URLSearchParams(location.hash.slice(1));
 const token = fragment.get("register") || fragment.get("reset");
-if (token) history.replaceState(null, "", location.pathname);
 const labels = {
   login: "Welcome back",
   register: "Join FanReviewz",
@@ -61,6 +61,7 @@ export function Account() {
       ? "Google sign-in failed. Check the linked account."
       : "",
   );
+  const [visible, setVisible] = useState<Record<string, boolean>>({});
   const user = session?.member;
   function open(m: Mode) {
     setMode(m);
@@ -72,8 +73,12 @@ export function Account() {
     const s: Session = (await r.json()).data;
     setSession(s);
     setMode(target ?? (s.pending ? "google" : s.member ? "profile" : "login"));
+    return s;
   }
   useEffect(() => {
+    // Keep the fragment until main.tsx has selected the account page.
+    // Then remove the single-use token from the visible URL.
+    if (token) history.replaceState(null, "", location.pathname);
     refresh(token ? first : undefined).catch((e) => message(e.message));
   }, []);
   async function submit(e: FormEvent<HTMLFormElement>) {
@@ -83,16 +88,11 @@ export function Account() {
     const body = Object.fromEntries(new FormData(form));
     if (mode === "verify" || mode === "reset") body.token = token ?? "";
     if (typeof body.username === "string") body.username = body.username.trim();
-    for (const k of ["password", "newPassword", "currentPassword"]) {
-      const v = body[k];
-      if (
-        typeof v === "string" &&
-        (Array.from(v).length < 15 || new TextEncoder().encode(v).length > 72)
-      )
-        return message(
-          "Use at least 15 characters and at most 72 UTF-8 bytes.",
-        );
-    }
+    const newPass = body.newPassword ?? (["verify", "reset"].includes(mode) ? body.password : undefined);
+    if (typeof newPass === "string" && (Array.from(newPass).length < 6 || !/[^\p{L}\p{N}\s]/u.test(newPass))) return message("Use at least 6 characters including a special character, such as !, @ or #.");
+    if (typeof newPass === "string" && body.confirmPassword !== newPass)
+      return message("Passwords do not match. Please enter the same password in both fields.");
+    delete body.confirmPassword;
     setBusy(true);
     message("");
     try {
@@ -116,8 +116,15 @@ export function Account() {
         },
       );
       if (!r.ok) throw Error((await r.json()).error.message);
+      if (mode === "register" && (await r.json()).data?.existing) {
+        setMode("login"); message("You already have an account. Please sign in instead using your password or Google."); return;
+      }
       form.reset();
-      await refresh();
+      const updated = await refresh();
+      if (!logout && updated.member && ["login", "google", "profile"].includes(mode)) {
+        location.assign(`/members/${updated.member.id}`);
+        return;
+      }
       if (!logout)
         message(
           (
@@ -153,7 +160,8 @@ export function Account() {
   const field = (name: string, label: string, kind: string, auto: string) => (
     <label>
       {label}
-      <input name={name} type={kind} required autoComplete={auto} />
+      <span className={styles.passwordField}><input name={name} type={kind === "password" && visible[name] ? "text" : kind} required autoComplete={auto} />
+      {kind === "password" && <button type="button" className={styles.eye} aria-label={(visible[name] ? "Hide " : "Show ") + label.toLowerCase()} aria-pressed={!!visible[name]} onClick={() => setVisible(v => ({...v, [name]: !v[name]}))}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>{visible[name] && <path d="m3 3 18 18"/>}</svg></button>}</span>
     </label>
   );
   const google = (linking = false) => (
@@ -196,6 +204,9 @@ export function Account() {
       </aside>
       <section>
         <div className={styles.content}>
+          <a className={styles.discover} href="/">
+            ← Back to Discover
+          </a>
           <h1>{labels[mode]}</h1>
           {!session && !note && <p>Connecting…</p>}
           {session && (
@@ -211,7 +222,7 @@ export function Account() {
               {mode === "forgot" && (
                 <p>Enter your email to request a single-use reset link.</p>
               )}
-              {mode === "profile" && <p>{user?.email}</p>}
+              {mode === "profile" && <><p>Signed in as <strong>{user?.username}</strong> · {user?.email}</p><a className={styles.discover} href={`/members/${user?.id}`}>View your public profile →</a>{user?.role === "admin" && <p><a href="/admin">Open moderation dashboard →</a></p>}</>}
               {mode === "remove" && (
                 <p>
                   This permanently deletes your account. Confirm your identity
@@ -227,13 +238,13 @@ export function Account() {
                     <input
                       name="username"
                       required
-                      pattern="[A-Za-z0-9_]+"
+                      pattern="[A-Za-z0-9_ ]+"
                       minLength={3}
                       maxLength={30}
                       defaultValue={user?.username}
                       autoComplete="username"
                     />
-                    <small>3–30 letters, numbers or underscores</small>
+                    <small>3–30 letters, numbers, spaces or underscores</small>
                   </label>
                 )}
                 {mode === "profile" && (
@@ -264,7 +275,8 @@ export function Account() {
                       "password",
                       "new-password",
                     )}
-                    <small>At least 15 characters, up to 72 UTF-8 bytes.</small>
+                    {field("confirmPassword", "Confirm new password", "password", "new-password")}
+                    <small>At least 6 characters including a special character, such as !, @ or #. Longer passwords are safer.</small>
                   </>
                 )}
                 {mode === "login" && link("forgot", "Forgot password?")}

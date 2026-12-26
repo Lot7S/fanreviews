@@ -4,7 +4,7 @@
 
 **First public release goal** — A visitor can find a title, understand the evidence behind its score and read spoiler-safe opinions. A member can contribute a rating. Another visitor can see the result. An administrator can act on a report.
 
-Milestones are ordered by dependency. The checks below describe future work. No implementation milestone has passed yet. Each milestone ends with a local demonstration for the product owner, a short explanation of new technologies and a record of checks passed, failed or skipped.
+Milestones are ordered by dependency. Each milestone ends with a local demonstration for the product owner, a short explanation of new technologies and a record of checks passed, failed or skipped.
 
 ## Before implementation
 
@@ -50,6 +50,8 @@ Build on M3. Implement one contribution per member and title, optional text, spo
 Build on M4. Deliver reporting, administrator review, approval, corrections, duplicate merging, content removal, suspension and an audit history. Limit administrator actions to authorized accounts.
 
 **Demonstrate** — Report and resolve an abusive review. Preserve legitimate negative opinions. Merge duplicates while preserving links and preventing double counting. Stop for resolution if the same member rated both titles. Check affected counts after moderation.
+
+**Implementation status** — The API, administrator screen and migration are implemented. The strict build, lint and existing automated tests pass. The migration and database-backed M5 demonstration remain to be run with the local PostgreSQL server started in VS Code.
 
 ### M6 · Discovery and ranking
 

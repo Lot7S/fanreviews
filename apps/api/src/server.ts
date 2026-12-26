@@ -1,4 +1,7 @@
 import { accounts } from "./accounts.js";
+import { catalogue } from "./catalogue.js";
+import { reviews } from "./reviews.js";
+import { moderation } from "./moderation.js";
 import { Pool } from "pg";
 import { z } from "zod";
 import { createApp } from "./app.js";
@@ -23,12 +26,29 @@ const pool = new Pool({
   query_timeout: 4000,
 });
 pool.on("error", () => console.error("Database connection interrupted"));
+const rateLimitCleanup = setInterval(() => {
+  void pool.query("DELETE FROM fanreviewz.rate_limits WHERE reset_at < now() - interval '1 day'").catch(() => console.error("Rate limit cleanup failed"));
+}, 3600000);
+rateLimitCleanup.unref();
 const server = createApp(
   () => pool.query("SELECT 1"),
   accounts(pool, config.data.PORT),
-).listen(config.data.PORT, process.env.HOST ?? "127.0.0.1", () =>
+  catalogue(pool),
+  reviews(pool),
+  moderation(pool),
+).listen(config.data.PORT, process.env.HOST ?? "127.0.0.1");
+server.on("listening", () =>
   console.log("FanReviewz listening on port", config.data.PORT),
 );
+server.on("error", (error: NodeJS.ErrnoException) => {
+  console.error(
+    error.code === "EADDRINUSE"
+      ? `Port ${config.data.PORT} is already in use. Stop the existing FanReviewz server before starting another.`
+      : `Server failed to start: ${error.code ?? "unknown error"}`,
+  );
+  process.exitCode = 1;
+  void pool.end();
+});
 for (const signal of ["SIGINT", "SIGTERM"])
   process.once(signal, () => server.close(() => void pool.end()));
 server.on("listening", () => process.send?.("ready"));

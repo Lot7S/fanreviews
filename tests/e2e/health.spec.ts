@@ -43,8 +43,8 @@ test("member lifecycle with local verification and recovery", async ({
   test.setTimeout(90000);
   const name = "test_" + randomUUID().slice(0, 8);
   const email = name + "@example.com",
-    pw = "Example passphrase 123",
-    fresh = "Different test password 42";
+    pw = "Example passphrase 123!",
+    fresh = "Different test password 42!";
   const origin = "http://127.0.0.1:3107";
   async function mail(kind: string) {
     let url = "";
@@ -76,24 +76,31 @@ test("member lifecycle with local verification and recovery", async ({
     await fill("Email", email);
     await fill("Password", p);
     await click("Sign in");
+    await page.waitForURL(/\/members\/\d+$/);
+    await page.goto("/account");
     await expect(page.getByText(email)).toBeVisible();
   };
-  await page.goto("/");
+  await page.goto("/account");
   await click("Create account");
   await fill("Email", email);
   await click("Send verification link");
   await expect(page.getByRole("alert")).toContainText("Check your email");
   await page.goto("about:blank");
   await page.goto(await mail("register"));
+  await expect(page.getByRole("heading", { name: "Create your profile" })).toBeVisible();
   await page.getByLabel(/Username/).fill(name);
   await fill("New password", pw);
+  await fill("Confirm new password", pw + "wrong");
+  await click("Create account");
+  await expect(page.getByRole("alert")).toContainText("Passwords do not match");
+  await fill("Confirm new password", pw);
   await click("Create account");
   await expect(page.getByRole("alert")).toContainText("Profile created");
   await login(pw);
   await fill("Bio", "I watch documentaries.");
   await click("Save profile");
-  await expect(page.getByRole("alert")).toContainText("Profile saved");
-  await page.reload();
+  await page.waitForURL(/\/members\/\d+$/);
+  await page.goto("/account");
   await expect(page.getByLabel("Bio")).toHaveValue("I watch documentaries.");
   const session = (await (await request.get("/api/v1/session")).json()).data;
   const headers = { Origin: origin, "X-CSRF-Token": session.csrfToken };
@@ -129,6 +136,7 @@ test("member lifecycle with local verification and recovery", async ({
   const reset = await mail("reset");
   await page.goto(reset);
   await fill("New password", fresh);
+  await fill("Confirm new password", fresh);
   await click("Reset password");
   await expect(page.getByRole("alert")).toContainText("Password reset");
   expect((await request.get("/api/v1/me")).status()).toBe(401);
@@ -150,6 +158,7 @@ test("member lifecycle with local verification and recovery", async ({
   await click("Change password");
   await fill("Current password", fresh);
   await fill("New password", pw);
+  await fill("Confirm new password", pw);
   await click("Change password");
   await expect(page.getByRole("alert")).toContainText("Password changed");
   await login(pw);

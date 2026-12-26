@@ -10,8 +10,10 @@ import passport from "passport";
 import { Strategy as Local } from "passport-local";
 import { Strategy as Google, type Profile } from "passport-google-oauth20";
 import { rateLimit } from "express-rate-limit";
+import { sharedRateStore } from "./rate-store.js";
 import { randomBytes, createHash } from "node:crypto";
 import bcrypt from "bcrypt";
+import { passwordPolicy, hashPassword, verifyPassword } from "./passwords.js";
 import { z } from "zod";
 import type { Pool, PoolClient } from "pg";
 import { deliver } from "./mail.js";
@@ -37,10 +39,8 @@ const email = z.string().trim().toLowerCase().email().max(254);
 const username = z
   .string()
   .trim()
-  .regex(/^[a-zA-Z0-9_]{3,30}$/);
-const password = z
-  .string()
-  .refine((v) => Array.from(v).length >= 15 && Buffer.byteLength(v) <= 72);
+  .regex(/^[a-zA-Z0-9_ ]{3,30}$/);
+const password = passwordPolicy;
 const token = z.string().regex(/^[a-f0-9]{64}$/);
 const fail = (res: Response, status: number, message: string) =>
   res.status(status).json({ error: { message } });
@@ -119,7 +119,7 @@ export function accounts(pool: Pool, port: number) {
           "SELECT m.id,m.version,m.state,i.password_hash FROM fanreviewz.members m JOIN fanreviewz.identities i ON m.id=i.member_id WHERE provider='local' AND email=$1",
           [address],
         );
-        const ok = await bcrypt.compare(pass, user?.password_hash ?? dummy);
+        const ok = await verifyPassword(pass, user?.password_hash ?? dummy);
         done(null, ok && user?.state === "active" ? user : false);
       } catch (e) {
         done(e);
@@ -186,36 +186,43 @@ FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
     }
     next();
   });
-  router.get("/session", (req, res) =>
-    res.json({
-      data: {
-        member: res.locals.member ?? null,
-        csrfToken: req.session.csrf,
-        google,
-        pending: !!req.session.pending,
-      },
-    }),
-  );
+  router.get("/session", (req, res, next) => {
+    req.session.save((err) => {
+      if (err) return next(err);
+      res.json({
+        data: {
+          member: res.locals.member ?? null,
+          csrfToken: req.session.csrf,
+          google,
+          pending: !!req.session.pending,
+        },
+      });
+    });
+  });
   const member = (req: Request, res: Response, next: NextFunction) =>
     req.session.uid ? next() : fail(res, 401, "Sign in first.");
   const recent = (req: Request, res: Response, next: NextFunction) =>
     Date.now() - (req.session.proof || 0) < 600000
       ? next()
       : fail(res, 403, "Confirm your identity first.");
-  const limit = (n: number, minutes: number) =>
+  const limit = (n: number, minutes: number, bucket: string) =>
     rateLimit({
       limit: n,
       windowMs: minutes * 60000,
+      store: sharedRateStore(pool, bucket, minutes * 60000),
       message: { error: { message: "Too many attempts. Please try later." } },
     });
-  router.use("/auth", limit(30, 15));
-  router.use("/me", member, limit(30, 1));
+  const memberWrites = rateLimit({ limit: 30, windowMs: 60000, store: sharedRateStore(pool, "member-writes", 60000), keyGenerator: (req) => req.session.uid || "anonymous", message: { error: { message: "Too many requests. Please try later." } } });
+  router.use((req, res, next) => req.session.uid && !["GET", "HEAD", "OPTIONS"].includes(req.method) ? memberWrites(req, res, next) : next());
+  router.use("/auth", limit(30, 15, "auth-ip"));
+  router.use("/me", member, limit(30, 1, "me-ip"));
   router.post(
     ["/auth/register", "/auth/forgot-password"],
-    limit(10, 60),
+    limit(10, 60, "mail-ip"),
     rateLimit({
       limit: 3,
       windowMs: 3600000,
+      store: sharedRateStore(pool, "mail-destination", 3600000),
       keyGenerator: (req) =>
         digest(
           String(req.body?.email ?? "")
@@ -223,7 +230,7 @@ FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
             .toLowerCase(),
         ),
       handler: (_req, res) => {
-        res.status(202).json({ data: { accepted: true } });
+        res.status(429).json({ error: { message: "Too many email requests. Please try again later." } });
       },
     }),
     async (req, res) => {
@@ -236,13 +243,12 @@ FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
         "SELECT m.state,exists(select 1 from fanreviewz.identities where member_id=m.id and provider='local') as local FROM fanreviewz.members m WHERE email=$1",
         [address],
       );
-      res.status(202).json({ data: { accepted: true } });
-      if (
-        purpose === "register"
-          ? !!existing
-          : !existing?.local || existing.state !== "active"
-      )
-        return;
+      if (purpose === "register" && existing) {
+        return res.status(200).json({ data: { existing: true } });
+      }
+      if (purpose === "reset" && (!existing?.local || existing.state !== "active")) {
+        return res.status(202).json({ data: { accepted: true } });
+      }
       try {
         await pool.query(
           "DELETE FROM fanreviewz.account_tokens WHERE expires_at<=now()",
@@ -257,8 +263,10 @@ FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
           ],
         );
         if (inserted.rowCount) await deliver(origin, address, key, purpose);
-      } catch {
-        console.error("Account mail delivery failed");
+        return res.status(202).json({ data: { accepted: true } });
+      } catch (error) {
+        console.error("Account mail delivery failed", error instanceof Error ? error.message : "Unknown error");
+        return fail(res, 503, "Verification email could not be sent. Please try again later.");
       }
     },
   );
@@ -289,7 +297,7 @@ FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
       .strictObject({ token, password, username: username.optional() })
       .parse(req.body);
     const handle = register ? username.parse(input.username) : "";
-    const hash = await bcrypt.hash(input.password, 12);
+    const hash = await hashPassword(input.password);
     const ok = await transaction(async (c) => {
       const {
         rows: [t],
@@ -325,10 +333,11 @@ FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
   });
   router.post(
     ["/auth/login", "/me/reauth"],
-    limit(30, 15),
+    limit(30, 15, "login-ip"),
     rateLimit({
       limit: 5,
       windowMs: 900000,
+      store: sharedRateStore(pool, "login-account", 900000),
       skipSuccessfulRequests: true,
       keyGenerator: (req, res) =>
         digest(
@@ -345,7 +354,7 @@ FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
       const address =
         req.path === "/me/reauth" ? res.locals.member.email : req.body?.email;
       req.body = z
-        .strictObject({ email, password })
+        .strictObject({ email, password: z.string().min(1) })
         .parse({ email: address, password: req.body?.password });
       auth.authenticate(
         "local",
@@ -393,7 +402,7 @@ FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
     recent,
     async (req, res) => {
       const add = req.path.endsWith("local");
-      const hash = await bcrypt.hash(password.parse(req.body.newPassword), 12);
+      const hash = await hashPassword(password.parse(req.body.newPassword));
       const u = res.locals.member;
       const ok = await transaction(async (c) => {
         const locked = await c.query(
@@ -415,8 +424,8 @@ FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
           );
           if (
             !id ||
-            !(await bcrypt.compare(
-              password.parse(req.body.currentPassword),
+            !(await verifyPassword(
+              z.string().min(1).parse(req.body.currentPassword),
               id.password_hash,
             ))
           )
@@ -566,7 +575,7 @@ FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
                 csrf: random(),
               });
             } else return res.redirect("/?auth=failed");
-            res.redirect("/");
+            res.redirect(intent === "login" && u ? `/members/${u.id}` : "/account");
           }
           finish(id).catch(() => res.redirect("/?auth=failed"));
         },
