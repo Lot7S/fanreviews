@@ -477,6 +477,7 @@ export function PublicProfile({ id }: { id: string }) {
   const [profile, setProfile] = useState<{
     username: string;
     bio: string;
+    avatar_url: string | null;
   } | null>(null);
   const [items, setItems] = useState<Review[]>([]);
   const [nextCursor, setNextCursor] = useState<string | null>(null);
@@ -528,18 +529,20 @@ export function PublicProfile({ id }: { id: string }) {
             <div className={styles.profilePanel}>
               <div className={styles.sky} aria-hidden="true" />
               <div className={styles.identity}>
-                <span aria-hidden="true">
-                  {Array.from(profile.username)[0]?.toUpperCase()}
-                </span>
+                <div className={styles.avatarWrap}>
+                  <span className={styles.avatar} aria-label={`${profile.username}'s profile image`}>
+                    {profile.avatar_url ? <img src={profile.avatar_url} alt="" /> : Array.from(profile.username)[0]?.toUpperCase()}
+                  </span>
+                  {viewer?.id === id && <a className={styles.camera} href="/account#photo" aria-label="Change profile photo" title="Change profile photo">📷</a>}
+                </div>
                 <div>
                   <small>
                     {viewer?.id === id
                       ? "This is your public profile."
                       : "FanReviewz member"}
                   </small>
-                  <h1>{profile.username}</h1>
+                  <h1>{profile.username} {viewer?.id === id && <a className={styles.nameEdit} href="/account#profile-details" aria-label="Edit your name and bio" title="Edit your name and bio">✎</a>}</h1>
                 </div>
-                {viewer?.id === id && <a href="/account">Edit your profile</a>}
               </div>
               <div className={styles.about}>
                 <h2>About me</h2>

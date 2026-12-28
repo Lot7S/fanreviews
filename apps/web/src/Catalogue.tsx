@@ -454,10 +454,7 @@ export function Catalogue() {
                 ))}
                 {importConflict && (
                   <div>
-                    <p>
-                      Check these possible matches before adding a different
-                      title:
-                    </p>
+                    <p>This title is already in the catalogue:</p>
                     {matches.map((t) => (
                       <p key={t.id}>
                         <a href={`/titles/${t.id}`}>
@@ -465,12 +462,10 @@ export function Catalogue() {
                         </a>
                       </p>
                     ))}
-                    <button
-                      type="button"
-                      onClick={() => void importTitle(importConflict, true)}
-                    >
-                      Import as a different title
-                    </button>
+                    <p>
+                      This title is already in FanReviewz. Open its existing
+                      page to rate or review it.
+                    </p>
                   </div>
                 )}
                 <small>
@@ -601,14 +596,11 @@ export function Catalogue() {
                   {!importConflict &&
                     matches.map((t) => (
                       <p key={t.id}>
-                        {t.name} · {t.release_year || "Year unknown"}
+                        <a href={`/titles/${t.id}`}>
+                          {t.name} · {t.release_year || "Year unknown"}
+                        </a>
                       </p>
                     ))}
-                  {!importConflict && matches.length > 0 && (
-                    <button type="button" onClick={(e) => void submit(e, true)}>
-                      Add as a different title
-                    </button>
-                  )}
                 </form>
               ))}
             {message && <p role="status">{message}</p>}

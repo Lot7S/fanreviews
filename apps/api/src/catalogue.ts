@@ -165,18 +165,19 @@ export function catalogue(pool: Pool) {
           [name, mediaType === "tv" ? "series" : "movie"],
         );
         const matches = await client.query(
-          "SELECT id, name, release_year, format FROM fanreviewz.titles WHERE regexp_replace(lower(trim(name)), '[^[:alnum:]]+', '', 'g') = regexp_replace(lower(trim($1)), '[^[:alnum:]]+', '', 'g') AND format=$2 AND (release_year=$3 OR release_year IS NULL OR $3::integer IS NULL) LIMIT 10",
+          "SELECT id, name, release_year, format FROM fanreviewz.titles WHERE regexp_replace(lower(trim(name)), '[^[:alnum:]]+', '', 'g') = regexp_replace(lower(trim($1)), '[^[:alnum:]]+', '', 'g') AND format=$2 AND release_year=$3 AND merged_into IS NULL AND removed_at IS NULL LIMIT 10",
           [
             name,
             mediaType === "tv" ? "series" : "movie",
             year >= 1888 && year <= 2100 ? year : null,
           ],
         );
-        if (matches.rowCount && !parsed.data.confirmDistinct) {
+        if (matches.rowCount) {
           await client.query("ROLLBACK");
           return res.status(409).json({
             error: {
-              message: "A similar title already exists.",
+              message:
+                "This title and release year are already in FanReviewz. Open the existing title instead.",
               matches: matches.rows,
             },
           });
@@ -519,14 +520,15 @@ export function catalogue(pool: Pool) {
         [t.name, t.format],
       );
       const matches = await client.query(
-        "SELECT id, name, release_year, format FROM fanreviewz.titles WHERE regexp_replace(lower(trim(name)), '[^[:alnum:]]+', '', 'g') = regexp_replace(lower(trim($1)), '[^[:alnum:]]+', '', 'g') AND format=$2 AND (release_year=$3 OR release_year IS NULL OR $3::integer IS NULL) LIMIT 10",
+        "SELECT id, name, release_year, format FROM fanreviewz.titles WHERE regexp_replace(lower(trim(name)), '[^[:alnum:]]+', '', 'g') = regexp_replace(lower(trim($1)), '[^[:alnum:]]+', '', 'g') AND format=$2 AND release_year=$3 AND merged_into IS NULL AND removed_at IS NULL LIMIT 10",
         [t.name, t.format, t.releaseYear],
       );
-      if (matches.rowCount && !t.confirmDistinct) {
+      if (matches.rowCount) {
         await client.query("ROLLBACK");
         return res.status(409).json({
           error: {
-            message: "A similar title already exists.",
+            message:
+              "This title and release year are already in FanReviewz. Open the existing title instead.",
             matches: matches.rows,
           },
         });

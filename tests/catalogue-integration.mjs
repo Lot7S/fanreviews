@@ -46,11 +46,20 @@ try {
   if (migration.status !== 0)
     throw Error("Could not migrate isolated test database");
   pool = new pg.Pool({ connectionString: url.toString() });
-  const limiterA = sharedRateStore(pool, 'shared-test', 60000);
-  const limiterB = sharedRateStore(pool, 'shared-test', 60000);
-  const increments = await Promise.all(Array.from({ length: 20 }, (_, i) => (i % 2 ? limiterA : limiterB).increment('same-client')));
-  assert.deepEqual(increments.map((v) => v.totalHits).sort((a, b) => a - b), Array.from({ length: 20 }, (_, i) => i + 1));
-  console.log('Shared rate limit counters passed concurrent cross-instance check.');
+  const limiterA = sharedRateStore(pool, "shared-test", 60000);
+  const limiterB = sharedRateStore(pool, "shared-test", 60000);
+  const increments = await Promise.all(
+    Array.from({ length: 20 }, (_, i) =>
+      (i % 2 ? limiterA : limiterB).increment("same-client"),
+    ),
+  );
+  assert.deepEqual(
+    increments.map((v) => v.totalHits).sort((a, b) => a - b),
+    Array.from({ length: 20 }, (_, i) => i + 1),
+  );
+  console.log(
+    "Shared rate limit counters passed concurrent cross-instance check.",
+  );
   const member = await pool.query(
     "INSERT INTO fanreviewz.members(email,username) VALUES('test@example.invalid','catalogue_test') RETURNING id",
   );
@@ -67,7 +76,10 @@ try {
   app.use(express.json());
   app.use((req, res, next) => {
     req.session = { uid: actor, version: 1, proof: Date.now() };
-    res.locals.member = { id: actor, role: actor === adminId ? "admin" : "member" };
+    res.locals.member = {
+      id: actor,
+      role: actor === adminId ? "admin" : "member",
+    };
     next();
   });
   app.use("/api/v1", catalogue(pool));
@@ -215,6 +227,40 @@ try {
     .expect(409);
   await request(app)
     .post("/api/v1/titles")
+    .send({ ...submit, confirmDistinct: true })
+    .expect(409);
+  const nearMatch = await request(app)
+    .post("/api/v1/titles")
+    .send({ ...submit, name: "Test Documentary Serie" })
+    .expect(201);
+  await request(app).get("/api/v1/admin/similar-titles").expect(403);
+  actor = adminId;
+  const suggestions = await request(app)
+    .get("/api/v1/admin/similar-titles")
+    .expect(200);
+  const suggested = suggestions.body.data.find(
+    (pair) =>
+      [pair.first_id, pair.second_id].includes(String(titleId)) &&
+      [pair.first_id, pair.second_id].includes(String(nearMatch.body.data.id)),
+  );
+  assert.ok(suggested, "Near-matching titles should reach moderation");
+  await request(app)
+    .post("/api/v1/admin/similar-titles/dismiss")
+    .send({ firstId: suggested.first_id, secondId: suggested.second_id })
+    .expect(204);
+  const afterDismissal = await request(app)
+    .get("/api/v1/admin/similar-titles")
+    .expect(200);
+  assert.ok(
+    !afterDismissal.body.data.some(
+      (pair) =>
+        pair.first_id === suggested.first_id &&
+        pair.second_id === suggested.second_id,
+    ),
+  );
+  actor = secondMember.rows[0].id;
+  await request(app)
+    .post("/api/v1/titles")
     .send({ ...submit, releaseYear: 2022 })
     .expect(201);
   const simultaneous = await Promise.all(
@@ -262,6 +308,10 @@ try {
     "SELECT count(*)::integer AS count FROM fanreviewz.external_titles WHERE external_id='12345'",
   );
   assert.equal(count.rows[0].count, 1);
+  await request(app)
+    .post("/api/v1/titles/import")
+    .send({ id: 67890, mediaType: "tv", confirmDistinct: true })
+    .expect(409);
   globalThis.fetch = async () => {
     throw Error("provider offline");
   };
@@ -271,32 +321,73 @@ try {
     .post("/api/v1/titles")
     .send({ ...submit, name: "Manual While Offline" })
     .expect(201);
-  const ranked = await pool.query("INSERT INTO fanreviewz.titles(name,format,verification,release_year,genres) VALUES('Rank one','movie','verified',2020,ARRAY['Drama']),('Rank nine','movie','verified',2020,ARRAY['Drama']),('Rank ten','movie','verified',2020,ARRAY['Drama']),('Rank established','movie','verified',2020,ARRAY['Drama']),('Rank pending','movie','unverified',2020,ARRAY['Drama']) RETURNING id,name");
-  const rankingIds = Object.fromEntries(ranked.rows.map((row) => [row.name, row.id]));
-  await pool.query("INSERT INTO fanreviewz.members(email,username) SELECT 'rank'||n||'@example.invalid','rank_'||n FROM generate_series(1,2000) n");
-  await pool.query("INSERT INTO fanreviewz.reviews(member_id,title_id,score,body,written_at) SELECT m.id,t.id,CASE WHEN t.name='Rank established' THEN 95 ELSE 100 END,CASE WHEN t.name='Rank ten' THEN 'Written opinion' ELSE NULL END,CASE WHEN t.name='Rank ten' THEN now() ELSE NULL END FROM fanreviewz.members m CROSS JOIN fanreviewz.titles t WHERE m.username LIKE 'rank_%' AND t.name LIKE 'Rank %' AND substring(m.username from 6)::int <= CASE t.name WHEN 'Rank one' THEN 1 WHEN 'Rank nine' THEN 9 WHEN 'Rank ten' THEN 10 ELSE 2000 END");
-  const baseline = await pool.query("INSERT INTO fanreviewz.titles(name,format,verification) VALUES('Baseline population','movie','verified') RETURNING id");
-  await pool.query("INSERT INTO fanreviewz.reviews(member_id,title_id,score) SELECT id,$1,50 FROM fanreviewz.members WHERE username LIKE 'rank_%'", [baseline.rows[0].id]);
-  const leaderboard = await request(app).get('/api/v1/titles?sort=highest').expect(200);
+  const ranked = await pool.query(
+    "INSERT INTO fanreviewz.titles(name,format,verification,release_year,genres) VALUES('Rank one','movie','verified',2020,ARRAY['Drama']),('Rank nine','movie','verified',2020,ARRAY['Drama']),('Rank ten','movie','verified',2020,ARRAY['Drama']),('Rank established','movie','verified',2020,ARRAY['Drama']),('Rank pending','movie','unverified',2020,ARRAY['Drama']) RETURNING id,name",
+  );
+  const rankingIds = Object.fromEntries(
+    ranked.rows.map((row) => [row.name, row.id]),
+  );
+  await pool.query(
+    "INSERT INTO fanreviewz.members(email,username) SELECT 'rank'||n||'@example.invalid','rank_'||n FROM generate_series(1,2000) n",
+  );
+  await pool.query(
+    "INSERT INTO fanreviewz.reviews(member_id,title_id,score,body,written_at) SELECT m.id,t.id,CASE WHEN t.name='Rank established' THEN 95 ELSE 100 END,CASE WHEN t.name='Rank ten' THEN 'Written opinion' ELSE NULL END,CASE WHEN t.name='Rank ten' THEN now() ELSE NULL END FROM fanreviewz.members m CROSS JOIN fanreviewz.titles t WHERE m.username LIKE 'rank_%' AND t.name LIKE 'Rank %' AND substring(m.username from 6)::int <= CASE t.name WHEN 'Rank one' THEN 1 WHEN 'Rank nine' THEN 9 WHEN 'Rank ten' THEN 10 ELSE 2000 END",
+  );
+  const baseline = await pool.query(
+    "INSERT INTO fanreviewz.titles(name,format,verification) VALUES('Baseline population','movie','verified') RETURNING id",
+  );
+  await pool.query(
+    "INSERT INTO fanreviewz.reviews(member_id,title_id,score) SELECT id,$1,50 FROM fanreviewz.members WHERE username LIKE 'rank_%'",
+    [baseline.rows[0].id],
+  );
+  const leaderboard = await request(app)
+    .get("/api/v1/titles?sort=highest")
+    .expect(200);
   const ranks = leaderboard.body.data.map((t) => t.name);
-  assert.ok(ranks.indexOf('Rank established') < ranks.indexOf('Rank ten'));
-  assert.ok(!ranks.includes('Rank one') && !ranks.includes('Rank nine') && !ranks.includes('Rank pending'));
-  const filteredRanks = await request(app).get('/api/v1/titles?sort=highest&year=2020&genre=Drama&minScore=96').expect(200);
-  assert.deepEqual(filteredRanks.body.data.map((t) => t.name), ['Rank ten']);
-  await pool.query("UPDATE fanreviewz.reviews SET state='removed' WHERE title_id=$1 AND member_id=(SELECT id FROM fanreviewz.members WHERE username='rank_1')", [rankingIds['Rank ten']]);
-  const afterRemoval = await request(app).get('/api/v1/titles?sort=highest').expect(200);
-  assert.ok(!afterRemoval.body.data.some((t) => t.name === 'Rank ten'));
-  const mostReviewed = await request(app).get('/api/v1/titles?sort=mostReviewed').expect(200);
+  assert.ok(ranks.indexOf("Rank established") < ranks.indexOf("Rank ten"));
+  assert.ok(
+    !ranks.includes("Rank one") &&
+      !ranks.includes("Rank nine") &&
+      !ranks.includes("Rank pending"),
+  );
+  const filteredRanks = await request(app)
+    .get("/api/v1/titles?sort=highest&year=2020&genre=Drama&minScore=96")
+    .expect(200);
+  assert.deepEqual(
+    filteredRanks.body.data.map((t) => t.name),
+    ["Rank ten"],
+  );
+  await pool.query(
+    "UPDATE fanreviewz.reviews SET state='removed' WHERE title_id=$1 AND member_id=(SELECT id FROM fanreviewz.members WHERE username='rank_1')",
+    [rankingIds["Rank ten"]],
+  );
+  const afterRemoval = await request(app)
+    .get("/api/v1/titles?sort=highest")
+    .expect(200);
+  assert.ok(!afterRemoval.body.data.some((t) => t.name === "Rank ten"));
+  const mostReviewed = await request(app)
+    .get("/api/v1/titles?sort=mostReviewed")
+    .expect(200);
   assert.equal(mostReviewed.body.data[0].written_count, 9);
-  console.log('M6 ranking checks passed: eligibility, weighted ordering, filters and moderation removal.');
+  console.log(
+    "M6 ranking checks passed: eligibility, weighted ordering, filters and moderation removal.",
+  );
   const moderationTitles = await pool.query(
     "INSERT INTO fanreviewz.titles(name,format,verification) VALUES('Merge source fixture','movie','verified'),('Merge destination fixture','movie','verified'),('Report fixture','movie','verified') RETURNING id,name",
   );
-  const reporter = await pool.query("INSERT INTO fanreviewz.members(email,username) VALUES('reporter@example.invalid','reporter_test') RETURNING id");
+  const reporter = await pool.query(
+    "INSERT INTO fanreviewz.members(email,username) VALUES('reporter@example.invalid','reporter_test') RETURNING id",
+  );
   const reporterId = reporter.rows[0].id;
-  const sourceId = moderationTitles.rows.find((t) => t.name === "Merge source fixture").id;
-  const destinationId = moderationTitles.rows.find((t) => t.name === "Merge destination fixture").id;
-  const reportTitleId = moderationTitles.rows.find((t) => t.name === "Report fixture").id;
+  const sourceId = moderationTitles.rows.find(
+    (t) => t.name === "Merge source fixture",
+  ).id;
+  const destinationId = moderationTitles.rows.find(
+    (t) => t.name === "Merge destination fixture",
+  ).id;
+  const reportTitleId = moderationTitles.rows.find(
+    (t) => t.name === "Report fixture",
+  ).id;
   const sharedReview = await pool.query(
     "INSERT INTO fanreviewz.reviews(member_id,title_id,score,body,written_at) VALUES($1,$2,20,'A negative but allowed review',now()) RETURNING id",
     [secondMember.rows[0].id, sourceId],
@@ -312,14 +403,23 @@ try {
   actor = reporterId;
   const report = await request(app)
     .post("/api/v1/reports")
-    .send({ targetType: "review", targetId: abusive.rows[0].id, reason: "harassment", details: "Please review this text." })
+    .send({
+      targetType: "review",
+      targetId: abusive.rows[0].id,
+      reason: "harassment",
+      details: "Please review this text.",
+    })
     .expect(201);
   actor = adminId;
   const queue = await request(app).get("/api/v1/admin/reports").expect(200);
   assert.equal(queue.body.data.length, 1);
   await request(app)
     .patch(`/api/v1/admin/reports/${report.body.data.id}`)
-    .send({ decision: "remove", reason: "Targeted abusive content", version: 1 })
+    .send({
+      decision: "remove",
+      reason: "Targeted abusive content",
+      version: 1,
+    })
     .expect(204);
   await request(app).get(`/api/v1/reviews/${abusive.rows[0].id}`).expect(404);
   const negative = await pool.query(
@@ -332,29 +432,59 @@ try {
     .post("/api/v1/admin/merges/preview")
     .send({ sourceId, destinationId })
     .expect(200);
-  await pool.query("UPDATE fanreviewz.reviews SET score=21,version=version+1 WHERE id=$1", [sharedReview.rows[0].id]);
-  await request(app).post('/api/v1/admin/merges').set('If-Match', stalePreview.headers.etag).send({ sourceId, destinationId, reason: 'Duplicate catalogue records', resolutions: [{ memberId: secondMember.rows[0].id, keep: 'destination' }] }).expect(412);
-  const preview = await request(app).post('/api/v1/admin/merges/preview').send({ sourceId, destinationId }).expect(200);
+  await pool.query(
+    "UPDATE fanreviewz.reviews SET score=21,version=version+1 WHERE id=$1",
+    [sharedReview.rows[0].id],
+  );
+  await request(app)
+    .post("/api/v1/admin/merges")
+    .set("If-Match", stalePreview.headers.etag)
+    .send({
+      sourceId,
+      destinationId,
+      reason: "Duplicate catalogue records",
+      resolutions: [{ memberId: secondMember.rows[0].id, keep: "destination" }],
+    })
+    .expect(412);
+  const preview = await request(app)
+    .post("/api/v1/admin/merges/preview")
+    .send({ sourceId, destinationId })
+    .expect(200);
   assert.equal(preview.body.data.conflicts.length, 1);
   await request(app)
     .post("/api/v1/admin/merges")
     .set("If-Match", preview.headers.etag)
-    .send({ sourceId, destinationId, reason: "Duplicate catalogue records", resolutions: [] })
+    .send({
+      sourceId,
+      destinationId,
+      reason: "Duplicate catalogue records",
+      resolutions: [],
+    })
     .expect(409);
   await request(app)
     .post("/api/v1/admin/merges")
     .set("If-Match", preview.headers.etag)
-    .send({ sourceId, destinationId, reason: "Duplicate catalogue records", resolutions: [{ memberId: secondMember.rows[0].id, keep: "destination" }] })
+    .send({
+      sourceId,
+      destinationId,
+      reason: "Duplicate catalogue records",
+      resolutions: [{ memberId: secondMember.rows[0].id, keep: "destination" }],
+    })
     .expect(200);
-  const mergedDetail = await request(app).get(`/api/v1/titles/${sourceId}`).expect(200);
+  const mergedDetail = await request(app)
+    .get(`/api/v1/titles/${sourceId}`)
+    .expect(200);
   assert.equal(String(mergedDetail.body.data.id), String(destinationId));
   assert.equal(mergedDetail.body.data.rating_count, 2);
   assert.equal(mergedDetail.body.data.average_score, 67.5);
-  const oldReview = await request(app).get(`/api/v1/reviews/${sharedReview.rows[0].id}`).expect(200);
-  assert.equal(oldReview.body.data.body, 'Destination review');
+  const oldReview = await request(app)
+    .get(`/api/v1/reviews/${sharedReview.rows[0].id}`)
+    .expect(200);
+  assert.equal(oldReview.body.data.body, "Destination review");
   assert.equal(String(oldReview.body.data.title_id), String(destinationId));
   const history = await request(app).get("/api/v1/admin/audit").expect(200);
-  assert.equal(history.body.data.length, 3);
+  assert.equal(history.body.data.length, 4);
+  assert.ok(history.body.data.some((entry) => entry.action === "dismiss_pair"));
   await request(app)
     .patch(`/api/v1/admin/titles/${titleId}`)
     .send({ version: 1, reason: "Verified catalogue metadata", approve: true })
@@ -366,16 +496,263 @@ try {
   );
   await request(app)
     .put(`/api/v1/admin/members/${secondMember.rows[0].id}/status`)
-    .send({ state: "suspended", version: 1, reason: "Repeated abusive conduct" })
+    .send({
+      state: "suspended",
+      version: 1,
+      reason: "Repeated abusive conduct",
+    })
     .expect(204);
-  const revoked = await pool.query("SELECT 1 FROM fanreviewz.sessions WHERE sid=$1", [sessionId]);
+  const revoked = await pool.query(
+    "SELECT 1 FROM fanreviewz.sessions WHERE sid=$1",
+    [sessionId],
+  );
   assert.equal(revoked.rowCount, 0);
-  const updatedHistory = await request(app).get("/api/v1/admin/audit").expect(200);
+  const updatedHistory = await request(app)
+    .get("/api/v1/admin/audit")
+    .expect(200);
   assert.equal(updatedHistory.body.data.length, 5);
-  await pool.query("UPDATE fanreviewz.members SET state='active' WHERE id=$1", [secondMember.rows[0].id]);
+  const suspended = await request(app)
+    .get(`/api/v1/admin/members/${secondMember.rows[0].id}`)
+    .expect(200);
+  assert.equal(suspended.body.data.state, "suspended");
+  await request(app)
+    .put(`/api/v1/admin/members/${secondMember.rows[0].id}/status`)
+    .send({
+      state: "active",
+      version: suspended.body.data.version,
+      reason: "Appeal accepted after review",
+    })
+    .expect(204);
+  const reactivated = await request(app)
+    .get(`/api/v1/admin/members/${secondMember.rows[0].id}`)
+    .expect(200);
+  assert.equal(reactivated.body.data.state, "active");
   actor = reporterId;
   await request(app).get("/api/v1/admin/reports").expect(403);
-  console.log("M5 checks passed: report resolution, legitimate negative review preservation, merge conflict handling, canonical links, counts and audit authorization.");
+  actor = adminId;
+  const corrected = await request(app)
+    .patch(`/api/v1/admin/titles/${titleId}`)
+    .send({
+      version: 2,
+      reason: "Corrected catalogue title",
+      name: "Corrected Documentary Series",
+      releaseYear: 2021,
+      synopsis: "Updated synopsis",
+    })
+    .expect(200);
+  assert.equal(corrected.body.data.version, 3);
+  const verifiedTitle = await request(app)
+    .get(`/api/v1/admin/titles/${titleId}`)
+    .expect(200);
+  assert.equal(verifiedTitle.body.data.verification, "verified");
+  const correctedTitle = await pool.query(
+    "SELECT name,release_year,synopsis FROM fanreviewz.titles WHERE id=$1",
+    [titleId],
+  );
+  assert.deepEqual(
+    [
+      correctedTitle.rows[0].name,
+      correctedTitle.rows[0].release_year,
+      correctedTitle.rows[0].synopsis,
+    ],
+    ["Corrected Documentary Series", 2021, "Updated synopsis"],
+  );
+  const removedReview = await request(app)
+    .get(`/api/v1/admin/reviews/${abusive.rows[0].id}`)
+    .expect(200);
+  assert.equal(removedReview.body.data.state, "removed");
+  await request(app)
+    .patch(`/api/v1/admin/reviews/${abusive.rows[0].id}/status`)
+    .send({
+      state: "active",
+      version: removedReview.body.data.version,
+      reason: "Appeal accepted after review",
+    })
+    .expect(204);
+  await request(app).get(`/api/v1/reviews/${abusive.rows[0].id}`).expect(200);
+  const restoredReview = await request(app)
+    .get(`/api/v1/admin/reviews/${abusive.rows[0].id}`)
+    .expect(200);
+  await request(app)
+    .patch(`/api/v1/admin/reviews/${abusive.rows[0].id}/status`)
+    .send({
+      state: "removed",
+      version: restoredReview.body.data.version,
+      reason: "Further review confirmed removal",
+    })
+    .expect(204);
+  await request(app).get(`/api/v1/reviews/${abusive.rows[0].id}`).expect(404);
+  actor = reporterId;
+  const dismissedReport = await request(app)
+    .post("/api/v1/reports")
+    .send({
+      targetType: "title",
+      targetId: titleId,
+      reason: "other",
+      details: "Review metadata",
+    })
+    .expect(201);
+  actor = adminId;
+  await request(app)
+    .patch(`/api/v1/admin/reports/${dismissedReport.body.data.id}`)
+    .send({ decision: "dismiss", reason: "Metadata is acceptable", version: 1 })
+    .expect(204);
+  const dismissed = await pool.query(
+    "SELECT state FROM fanreviewz.reports WHERE id=$1",
+    [dismissedReport.body.data.id],
+  );
+  assert.equal(dismissed.rows[0].state, "dismissed");
+  actor = reporterId;
+  const titleReport = await request(app)
+    .post("/api/v1/reports")
+    .send({
+      targetType: "title",
+      targetId: reportTitleId,
+      reason: "spam",
+      details: "Spam title",
+    })
+    .expect(201);
+  const memberReport = await request(app)
+    .post("/api/v1/reports")
+    .send({
+      targetType: "member",
+      targetId: secondMember.rows[0].id,
+      reason: "harassment",
+      details: "Repeated harassment",
+    })
+    .expect(201);
+  actor = adminId;
+  await request(app)
+    .patch(`/api/v1/admin/reports/${titleReport.body.data.id}`)
+    .send({
+      decision: "remove",
+      reason: "Spam submission confirmed",
+      version: 1,
+    })
+    .expect(204);
+  const removedTitle = await pool.query(
+    "SELECT removed_at FROM fanreviewz.titles WHERE id=$1",
+    [reportTitleId],
+  );
+  assert.ok(removedTitle.rows[0].removed_at);
+  const staleTargetReport = await pool.query(
+    "INSERT INTO fanreviewz.reports(reporter_id,target_type,target_id,reason,details) VALUES($1,'title',$2,'spam','Already removed') RETURNING id",
+    [adminId, reportTitleId],
+  );
+  await request(app)
+    .patch(`/api/v1/admin/reports/${staleTargetReport.rows[0].id}`)
+    .send({
+      decision: "remove",
+      reason: "Duplicate removal request",
+      version: 1,
+    })
+    .expect(422);
+  const stillOpen = await pool.query(
+    "SELECT state FROM fanreviewz.reports WHERE id=$1",
+    [staleTargetReport.rows[0].id],
+  );
+  assert.equal(stillOpen.rows[0].state, "open");
+  await request(app)
+    .patch(`/api/v1/admin/reports/${memberReport.body.data.id}`)
+    .send({ decision: "suspend", reason: "Harassment confirmed", version: 1 })
+    .expect(204);
+  const suspendedMember = await pool.query(
+    "SELECT state FROM fanreviewz.members WHERE id=$1",
+    [secondMember.rows[0].id],
+  );
+  assert.equal(suspendedMember.rows[0].state, "suspended");
+  const moderationAudit = await request(app)
+    .get("/api/v1/admin/audit")
+    .expect(200);
+  assert.ok(moderationAudit.body.data.length <= 5);
+  const allAudit = [...moderationAudit.body.data];
+  for (
+    let page = 2;
+    page <= moderationAudit.body.pagination.totalPages;
+    page++
+  ) {
+    const next = await request(app)
+      .get(`/api/v1/admin/audit?page=${page}`)
+      .expect(200);
+    assert.ok(next.body.data.length <= 5);
+    allAudit.push(...next.body.data);
+  }
+  assert.equal(allAudit.length, moderationAudit.body.pagination.total);
+  assert.equal(
+    new Set(allAudit.map((entry) => entry.id)).size,
+    allAudit.length,
+  );
+  assert.ok(
+    allAudit.some(
+      (entry) =>
+        entry.action === "correct" && entry.target_id === String(titleId),
+    ),
+  );
+  assert.ok(
+    allAudit.some(
+      (entry) =>
+        entry.action === "active" &&
+        entry.target_id === String(abusive.rows[0].id),
+    ),
+  );
+  assert.ok(
+    allAudit.some(
+      (entry) =>
+        entry.action === "dismiss" &&
+        entry.target_id === String(dismissedReport.body.data.id),
+    ),
+  );
+  await request(app).get("/api/v1/admin/audit?page=bad").expect(422);
+  const lastAuditPage = await request(app)
+    .get("/api/v1/admin/audit?page=9999")
+    .expect(200);
+  assert.equal(
+    lastAuditPage.body.pagination.page,
+    moderationAudit.body.pagination.totalPages,
+  );
+  actor = reporterId;
+  await request(app)
+    .delete(`/api/v1/admin/audit/${allAudit[0].id}`)
+    .send({ confirmation: "DELETE AUDIT RECORD" })
+    .expect(403);
+  actor = adminId;
+  await request(app)
+    .delete(`/api/v1/admin/audit/${allAudit[0].id}`)
+    .send({})
+    .expect(422);
+  await request(app)
+    .delete(`/api/v1/admin/audit/${allAudit[0].id}`)
+    .send({ confirmation: "DELETE AUDIT RECORD" })
+    .expect(204);
+  const singleDeletion = await pool.query(
+    "SELECT kind,target_id,deleted_count FROM fanreviewz.audit_deletions WHERE kind='single'",
+  );
+  assert.equal(
+    String(singleDeletion.rows[0].target_id),
+    String(allAudit[0].id),
+  );
+  assert.equal(singleDeletion.rows[0].deleted_count, 1);
+  await request(app).delete("/api/v1/admin/audit").send({}).expect(422);
+  const clearHistory = await request(app)
+    .delete("/api/v1/admin/audit")
+    .send({ confirmation: "DELETE ALL AUDIT RECORDS" })
+    .expect(200);
+  assert.equal(clearHistory.body.data.deletedCount, allAudit.length - 1);
+  const emptyHistory = await request(app)
+    .get("/api/v1/admin/audit")
+    .expect(200);
+  assert.equal(emptyHistory.body.pagination.total, 0);
+  assert.deepEqual(emptyHistory.body.data, []);
+  const bulkDeletion = await pool.query(
+    "SELECT deleted_count FROM fanreviewz.audit_deletions WHERE kind='all'",
+  );
+  assert.equal(bulkDeletion.rows[0].deleted_count, allAudit.length - 1);
+  await pool.query("UPDATE fanreviewz.members SET state='active' WHERE id=$1", [
+    secondMember.rows[0].id,
+  ]);
+  console.log(
+    "M5 checks passed: report resolution, legitimate negative review preservation, merge conflict handling, canonical links, counts and audit authorization.",
+  );
   if (realToken) {
     globalThis.fetch = originalFetch;
     process.env.TMDB_READ_TOKEN = realToken;
@@ -449,11 +826,16 @@ try {
     "INSERT INTO fanreviewz.identities(member_id,provider,subject,password_hash) VALUES($1,'local',$2,$3)",
     [actor, "second@example.invalid", hash],
   );
+  await pool.query(
+    "INSERT INTO fanreviewz.identities(member_id,provider,subject,password_hash) VALUES($1,'local',$2,$3)",
+    [adminId, "admin@example.invalid", hash],
+  );
   const fullApp = createApp(
     () => pool.query("SELECT 1"),
     accounts(pool, 3000),
     catalogue(pool),
     reviews(pool),
+    moderation(pool),
   );
   const guest = request.agent(fullApp);
   const guestSession = await guest.get("/api/v1/session").expect(200);
@@ -471,12 +853,22 @@ try {
     .send({ email: "second@example.invalid", password })
     .expect(204);
   const signedIn = await guest.get("/api/v1/session").expect(200);
-  await guest.patch('/api/v1/me').set('Origin', origin).set('X-CSRF-Token', signedIn.body.data.csrfToken).send({ username: 'Second Member', bio: 'A profile with spaces' }).expect(204);
-  const named = await guest.get('/api/v1/session').expect(200);
-  assert.equal(named.body.data.member.username, 'Second Member');
+  await guest
+    .patch("/api/v1/me")
+    .set("Origin", origin)
+    .set("X-CSRF-Token", signedIn.body.data.csrfToken)
+    .send({ username: "Second Member", bio: "A profile with spaces" })
+    .expect(204);
+  const named = await guest.get("/api/v1/session").expect(200);
+  assert.equal(named.body.data.member.username, "Second Member");
   const publicProfile = await guest.get(`/api/v1/members/${actor}`).expect(200);
-  assert.equal(publicProfile.body.data.username, 'Second Member');
-  await guest.patch('/api/v1/me').set('Origin', origin).set('X-CSRF-Token', signedIn.body.data.csrfToken).send({ username: 'REPORTER_TEST', bio: '' }).expect(409);
+  assert.equal(publicProfile.body.data.username, "Second Member");
+  await guest
+    .patch("/api/v1/me")
+    .set("Origin", origin)
+    .set("X-CSRF-Token", signedIn.body.data.csrfToken)
+    .send({ username: "REPORTER_TEST", bio: "" })
+    .expect(409);
   await guest
     .put(reviewPath)
     .set("Origin", origin)
@@ -497,6 +889,37 @@ try {
     .send({})
     .expect(204);
   await guest.get(reviewPath).expect(401);
+  const adminAgent = request.agent(fullApp);
+  const adminGuestSession = await adminAgent.get("/api/v1/session").expect(200);
+  await adminAgent
+    .post("/api/v1/auth/login")
+    .set("Origin", origin)
+    .set("X-CSRF-Token", adminGuestSession.body.data.csrfToken)
+    .send({ email: "admin@example.invalid", password })
+    .expect(204);
+  const adminSession = await adminAgent.get("/api/v1/session").expect(200);
+  const storedAdminSession = await pool.query(
+    "SELECT sid FROM fanreviewz.sessions WHERE sess->>'uid'=$1",
+    [adminId],
+  );
+  assert.equal(storedAdminSession.rowCount, 1);
+  const adminSid = storedAdminSession.rows[0].sid;
+  await pool.query(
+    "UPDATE fanreviewz.sessions SET sess=jsonb_set(sess::jsonb,'{proof}','0'::jsonb)::json WHERE sid=$1",
+    [adminSid],
+  );
+  await adminAgent.get("/api/v1/admin/reports").expect(200);
+  await adminAgent
+    .post("/api/v1/admin/merges/preview")
+    .set("Origin", origin)
+    .set("X-CSRF-Token", adminSession.body.data.csrfToken)
+    .send({ sourceId: "invalid", destinationId: "2" })
+    .expect(422);
+  await pool.query(
+    "UPDATE fanreviewz.sessions SET sess=jsonb_set(sess::jsonb,'{born}',to_jsonb($1::bigint))::json WHERE sid=$2",
+    [Date.now() - 604800001, adminSid],
+  );
+  await adminAgent.get("/api/v1/admin/reports").expect(401);
   console.log("Real session, sign-in, CSRF and logout checks passed.");
   console.log(
     "Catalogue integration checks passed: categories, duplicates, remakes, invalid uploads, concurrent imports and provider outage.",
@@ -507,4 +930,3 @@ try {
   if (created) await admin.query(`DROP DATABASE "${name}"`);
   await admin.end();
 }
-

@@ -16,8 +16,6 @@ const admin = (req: Request, res: Response, next: NextFunction) => {
     return fail(res, 401, "Sign in first.");
   if (res.locals.member.role !== "admin")
     return fail(res, 403, "Administrator access required.");
-  if (Date.now() - (req.session.proof || 0) >= 600_000)
-    return fail(res, 403, "Confirm your identity before moderating.");
   return next();
 };
 async function audit(
@@ -143,10 +141,11 @@ export function moderation(pool: Pool) {
       if (r.version !== parsed.data.version) return "stale";
       if (parsed.data.decision === "remove") {
         if (r.target_type === "review") {
-          await c.query(
+          const changed = await c.query(
             "UPDATE fanreviewz.reviews SET state='removed',removed_at=now(),version=version+1 WHERE id=$1 AND state='active'",
             [r.target_id],
           );
+          if (!changed.rowCount) return "invalid";
           await audit(
             c,
             req.session.uid!,
@@ -157,10 +156,11 @@ export function moderation(pool: Pool) {
             { reportId: r.id },
           );
         } else if (r.target_type === "title") {
-          await c.query(
+          const changed = await c.query(
             "UPDATE fanreviewz.titles SET removed_at=now(),version=version+1 WHERE id=$1 AND removed_at IS NULL",
             [r.target_id],
           );
+          if (!changed.rowCount) return "invalid";
           await audit(
             c,
             req.session.uid!,
@@ -212,7 +212,11 @@ export function moderation(pool: Pool) {
     if (outcome === "stale")
       return fail(res, 412, "Report changed. Refresh before deciding.");
     if (outcome === "invalid")
-      return fail(res, 422, "That decision does not apply to this report.");
+      return fail(
+        res,
+        422,
+        "That action cannot be applied to this report or its target.",
+      );
     return res.status(204).end();
   });
 
@@ -221,6 +225,85 @@ export function moderation(pool: Pool) {
       "SELECT id,name,release_year,format,classifications,synopsis,verification,version,created_at FROM fanreviewz.titles WHERE merged_into IS NULL AND removed_at IS NULL ORDER BY (verification='unverified') DESC,created_at DESC,id DESC LIMIT 100",
     );
     return res.json({ data: result.rows });
+  });
+  router.get("/admin/similar-titles", async (_req, res) => {
+    const result = await pool.query(
+      `SELECT a.id AS first_id,a.name AS first_name,b.id AS second_id,b.name AS second_name,
+              a.release_year,a.format,
+              round(100 * similarity(lower(a.name),lower(b.name)))::int AS similarity_percent
+       FROM fanreviewz.titles a
+       JOIN fanreviewz.titles b ON a.id < b.id AND a.release_year=b.release_year AND a.format=b.format
+       LEFT JOIN fanreviewz.dismissed_title_pairs d
+         ON d.first_title_id=a.id AND d.second_title_id=b.id
+         AND d.first_version=a.version AND d.second_version=b.version
+       WHERE a.release_year IS NOT NULL
+         AND a.merged_into IS NULL AND b.merged_into IS NULL
+         AND a.removed_at IS NULL AND b.removed_at IS NULL
+         AND d.first_title_id IS NULL
+         AND similarity(lower(a.name),lower(b.name)) >= 0.55
+       ORDER BY similarity_percent DESC,a.id DESC,b.id DESC LIMIT 50`,
+    );
+    return res.json({ data: result.rows });
+  });
+  router.post("/admin/similar-titles/dismiss", async (req, res) => {
+    const parsed = z
+      .strictObject({ firstId: id, secondId: id })
+      .refine((pair) => pair.firstId !== pair.secondId)
+      .safeParse(req.body);
+    if (!parsed.success) return fail(res, 422, "Choose two different titles.");
+    const [firstId, secondId] =
+      BigInt(parsed.data.firstId) < BigInt(parsed.data.secondId)
+        ? [parsed.data.firstId, parsed.data.secondId]
+        : [parsed.data.secondId, parsed.data.firstId];
+    const dismissed = await transaction(pool, async (c) => {
+      const pair = await c.query(
+        `SELECT a.version AS first_version,b.version AS second_version
+         FROM fanreviewz.titles a JOIN fanreviewz.titles b ON b.id=$2
+         WHERE a.id=$1 AND a.merged_into IS NULL AND b.merged_into IS NULL
+           AND a.removed_at IS NULL AND b.removed_at IS NULL`,
+        [firstId, secondId],
+      );
+      if (!pair.rowCount) return false;
+      await c.query(
+        `INSERT INTO fanreviewz.dismissed_title_pairs
+         (first_title_id,second_title_id,first_version,second_version,dismissed_by)
+         VALUES($1,$2,$3,$4,$5)
+         ON CONFLICT(first_title_id,second_title_id) DO UPDATE SET
+         first_version=EXCLUDED.first_version,second_version=EXCLUDED.second_version,
+         dismissed_by=EXCLUDED.dismissed_by,dismissed_at=now()`,
+        [
+          firstId,
+          secondId,
+          pair.rows[0].first_version,
+          pair.rows[0].second_version,
+          req.session.uid,
+        ],
+      );
+      await audit(
+        c,
+        req.session.uid!,
+        "merge",
+        firstId,
+        "dismiss_pair",
+        "Titles reviewed as different works.",
+        { secondId },
+      );
+      return true;
+    });
+    return dismissed
+      ? res.status(204).end()
+      : fail(res, 404, "Title pair not found.");
+  });
+  router.get("/admin/titles/:id", async (req, res) => {
+    if (!id.safeParse(req.params.id).success)
+      return fail(res, 404, "Title not found.");
+    const result = await pool.query(
+      "SELECT id,name,release_year,format,classifications,synopsis,verification,version FROM fanreviewz.titles WHERE id=$1 AND merged_into IS NULL AND removed_at IS NULL",
+      [req.params.id],
+    );
+    return result.rows[0]
+      ? res.json({ data: result.rows[0] })
+      : fail(res, 404, "Title not found.");
   });
   router.patch("/admin/titles/:id", async (req, res) => {
     if (!id.safeParse(req.params.id).success)
@@ -390,11 +473,73 @@ export function moderation(pool: Pool) {
       !["review", "title", "member", "report", "merge"].includes(targetType)
     )
       return fail(res, 422, "Invalid audit filter.");
-    const result = await pool.query(
-      "SELECT a.id,a.target_type,a.target_id,a.action,a.reason,a.details,a.created_at,m.username AS administrator FROM fanreviewz.moderation_actions a LEFT JOIN fanreviewz.members m ON m.id=a.actor_id WHERE ($1::text IS NULL OR a.target_type=$1) ORDER BY a.created_at DESC,a.id DESC LIMIT 100",
+    const requestedPage = req.query.page ?? "1";
+    if (typeof requestedPage !== "string" || !/^\d{1,7}$/.test(requestedPage))
+      return fail(res, 422, "Invalid audit page.");
+    const pageNumber = Number(requestedPage);
+    if (pageNumber < 1 || pageNumber > 1_000_000)
+      return fail(res, 422, "Invalid audit page.");
+    const pageSize = 5;
+    const count = await pool.query(
+      "SELECT count(*)::int AS total FROM fanreviewz.moderation_actions WHERE ($1::text IS NULL OR target_type=$1)",
       [targetType],
     );
-    return res.json({ data: result.rows });
+    const total = count.rows[0].total as number;
+    const totalPages = Math.max(1, Math.ceil(total / pageSize));
+    const page = Math.min(pageNumber, totalPages);
+    const result = await pool.query(
+      "SELECT a.id,a.target_type,a.target_id,a.action,a.reason,a.details,a.created_at,m.username AS administrator FROM fanreviewz.moderation_actions a LEFT JOIN fanreviewz.members m ON m.id=a.actor_id WHERE ($1::text IS NULL OR a.target_type=$1) ORDER BY a.created_at DESC,a.id DESC LIMIT $2 OFFSET $3",
+      [targetType, pageSize, (page - 1) * pageSize],
+    );
+    return res.json({
+      data: result.rows,
+      pagination: { page, pageSize, total, totalPages },
+    });
+  });
+  router.delete("/admin/audit/:id", async (req, res) => {
+    if (!id.safeParse(req.params.id).success)
+      return fail(res, 404, "Audit record not found.");
+    const parsed = z
+      .strictObject({ confirmation: z.literal("DELETE AUDIT RECORD") })
+      .safeParse(req.body);
+    if (!parsed.success)
+      return fail(res, 422, "Confirm this audit record deletion.");
+    const deleted = await transaction(pool, async (c) => {
+      const result = await c.query(
+        "DELETE FROM fanreviewz.moderation_actions WHERE id=$1 RETURNING id",
+        [req.params.id],
+      );
+      if (!result.rowCount) return false;
+      await c.query(
+        "INSERT INTO fanreviewz.audit_deletions(actor_id,kind,target_id,deleted_count) VALUES($1,'single',$2,1)",
+        [req.session.uid, req.params.id],
+      );
+      return true;
+    });
+    return deleted
+      ? res.status(204).end()
+      : fail(res, 404, "Audit record not found.");
+  });
+  router.delete("/admin/audit", async (req, res) => {
+    const parsed = z
+      .strictObject({ confirmation: z.literal("DELETE ALL AUDIT RECORDS") })
+      .safeParse(req.body);
+    if (!parsed.success)
+      return fail(res, 422, "Confirm deletion of all audit records.");
+    const deletedCount = await transaction(pool, async (c) => {
+      await c.query(
+        "LOCK TABLE fanreviewz.moderation_actions IN ACCESS EXCLUSIVE MODE",
+      );
+      const result = await c.query("DELETE FROM fanreviewz.moderation_actions");
+      const count = result.rowCount ?? 0;
+      if (count > 0)
+        await c.query(
+          "INSERT INTO fanreviewz.audit_deletions(actor_id,kind,deleted_count) VALUES($1,'all',$2)",
+          [req.session.uid, count],
+        );
+      return count;
+    });
+    return res.json({ data: { deletedCount } });
   });
 
   async function mergeSnapshot(

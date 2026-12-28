@@ -6,6 +6,7 @@ type Member = {
   email: string;
   bio: string;
   role: string;
+  avatar_url: string | null;
   local: boolean;
   google: boolean;
 };
@@ -56,6 +57,7 @@ export function Account() {
   const [mode, setMode] = useState<Mode>(first),
     [session, setSession] = useState<Session>(),
     [busy, setBusy] = useState(false);
+  const [photoBusy, setPhotoBusy] = useState(false);
   const [note, message] = useState(
     location.search.includes("auth=failed")
       ? "Google sign-in failed. Check the linked account."
@@ -81,6 +83,25 @@ export function Account() {
     if (token) history.replaceState(null, "", location.pathname);
     refresh(token ? first : undefined).catch((e) => message(e.message));
   }, []);
+  useEffect(() => {
+    if (mode === "profile" && (location.hash === "#photo" || location.hash === "#profile-details"))
+      document.getElementById(location.hash.slice(1))?.scrollIntoView();
+  }, [mode]);
+  async function uploadPhoto(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!session || photoBusy) return;
+    const form = event.currentTarget;
+    setPhotoBusy(true);
+    message("");
+    try {
+      const response = await fetch("/api/v1/me/avatar", { method: "POST", headers: { "X-CSRF-Token": session.csrfToken }, body: new FormData(form) });
+      if (!response.ok) throw Error((await response.json()).error?.message || "Could not save photo.");
+      await refresh("profile");
+      form.reset();
+      message("Profile photo saved.");
+    } catch (error) { message(error instanceof Error ? error.message : "Could not save photo."); }
+    finally { setPhotoBusy(false); }
+  }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
     if (!session || busy) return;
@@ -229,6 +250,15 @@ export function Account() {
                   before continuing.
                 </p>
               )}
+              {mode === "profile" && <div id="photo" className={styles.photoPanel}>
+                <div className={styles.photoPreview}>{user?.avatar_url ? <img src={user.avatar_url} alt="Your profile" /> : user?.username?.[0]?.toUpperCase()}</div>
+                <form onSubmit={uploadPhoto}>
+                  <label>Profile photo <input name="avatar" type="file" accept="image/jpeg,image/png,image/webp" required /></label>
+                  <small>JPEG, PNG or WebP, up to 5 MB.</small>
+                  <button className={styles.primary} disabled={photoBusy}>{photoBusy ? "Uploading…" : user?.avatar_url ? "Change photo" : "Save photo"}</button>
+                </form>
+              </div>}
+              {mode === "profile" && <h2 id="profile-details" className={styles.detailsHeading}>Edit name and bio</h2>}
               <form key={mode + (user?.username || "")} onSubmit={submit}>
                 {["login", "register", "forgot"].includes(mode) &&
                   field("email", "Email", "email", "email")}

@@ -1,19 +1,171 @@
-.page { min-height:100vh; background:#0d0f14; color:#f5f5f7; font:16px/1.5 Inter,system-ui,sans-serif; }
-.page * { box-sizing:border-box; }
-.page header { display:flex; justify-content:space-between; padding:20px 5%; border-bottom:1px solid #343744; }
-.page header>a { font-size:24px; font-weight:700; color:#f5f5f7; text-decoration:none; }
-.page header span { color:#ff6b35; }
-.page nav,.actions { display:flex; gap:12px; flex-wrap:wrap; align-items:center; }
-.page a { color:#ffb095; }
-.page section { max-width:1100px; margin:auto; padding:28px 5%; }
-.page article { background:#181b23; border:1px solid #343744; border-radius:12px; padding:16px; margin:12px 0; overflow-wrap:anywhere; }
-.page button,.page input,.page select,.page textarea { font:inherit; padding:10px; border-radius:8px; border:1px solid #4b4e59; background:#181b23; color:#fff; }
-.page button { cursor:pointer; }
-.page label { display:grid; gap:6px; margin:8px 0; }
-.page textarea { min-height:74px; }
+.page {
+  min-height: 100vh;
+  background: #0d0f14;
+  color: #f5f5f7;
+  font:
+    16px/1.5 Inter,
+    system-ui,
+    sans-serif;
+}
+.page * {
+  box-sizing: border-box;
+}
+.page header {
+  display: flex;
+  justify-content: space-between;
+  padding: 20px 5%;
+  border-bottom: 1px solid #343744;
+}
+.page header > a {
+  font-size: 24px;
+  font-weight: 700;
+  color: #f5f5f7;
+  text-decoration: none;
+}
+.page header span {
+  color: #ff6b35;
+}
+.page nav,
+.actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.page a {
+  color: #ffb095;
+}
+.page section {
+  display: flow-root;
+  max-width: 1100px;
+  margin: 0 auto;
+  padding: 0 5%;
+}
+.page section + section {
+  margin-top: 56px;
+}
+.page section > :first-child {
+  margin-top: 0;
+}
+.page section > :last-child {
+  margin-bottom: 0;
+}
+.page .intro {
+  padding-top: 28px;
+}
+.page .reportsSection {
+  margin-top: 28px;
+}
+.page section:last-child {
+  padding-bottom: 56px;
+}
+.page article {
+  background: #181b23;
+  border: 1px solid #343744;
+  border-radius: 12px;
+  padding: 16px;
+  margin: 12px 0;
+  overflow-wrap: anywhere;
+}
+.page button,
+.page input,
+.page select,
+.page textarea {
+  font: inherit;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid #4b4e59;
+  background: #181b23;
+  color: #fff;
+}
+.page button {
+  cursor: pointer;
+}
+.page button:disabled {
+  cursor: not-allowed;
+  opacity: 0.55;
+}
+.page button:focus-visible,
+.page input:focus-visible,
+.page select:focus-visible,
+.page textarea:focus-visible {
+  outline: 2px solid #ffb095;
+  outline-offset: 2px;
+}
+.page label {
+  display: grid;
+  gap: 6px;
+  margin: 8px 0;
+}
+.fieldHelp {
+  color: #b9bbc6;
+  font-size: 0.88rem;
+  font-weight: 400;
+}
+.page textarea {
+  min-height: 74px;
+}
+.feedback {
+  position: sticky;
+  z-index: 10;
+  top: 12px;
+  max-width: min(580px, 100%);
+  margin: 12px 0;
+  padding: 14px 18px;
+  border: 1px solid #ffb095;
+  border-radius: 10px;
+  background: #24212a;
+  color: #fff;
+  box-shadow: 0 12px 32px #0009;
+}
 
-.inputRow { display:flex; flex-wrap:wrap; align-items:end; gap:12px; }
-.page .inputRow label { margin:0; flex:1 1 180px; min-width:0; }
-.inputRow input { width:100%; min-width:0; }
-.inputRow button { min-height:46px; }
-@media (max-width: 480px) { .inputRow button { width:100%; } }
+.inputRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 12px;
+}
+.page .inputRow label {
+  margin: 0;
+  flex: 1 1 180px;
+  min-width: 0;
+}
+.inputRow input {
+  width: 100%;
+  min-width: 0;
+}
+.inputRow button {
+  min-height: 46px;
+}
+.pagination {
+  margin-top: 18px;
+}
+.page .destructive {
+  border-color: #ad6060;
+  color: #ffd8d8;
+}
+.dialogBackdrop {
+  position: fixed;
+  z-index: 30;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: #000b;
+}
+.dialog {
+  width: min(480px, 100%);
+  padding: 24px;
+  border: 1px solid #ad6060;
+  border-radius: 14px;
+  background: #181b23;
+  box-shadow: 0 20px 60px #000a;
+}
+.dialog h2 {
+  margin-top: 0;
+}
+@media (max-width: 480px) {
+  .inputRow button {
+    width: 100%;
+  }
+}

@@ -151,6 +151,7 @@ test("a signed-in member sees their public profile and edit link", async () => {
   }));
   render(<PublicProfile id="4" />);
   expect(await screen.findByText("This is your public profile.", { exact: false })).toBeTruthy();
-  expect(screen.getByRole("link", { name: "Edit your profile" }).getAttribute("href")).toBe("/account");
+  expect(screen.getByRole("link", { name: "Change profile photo" }).getAttribute("href")).toBe("/account#photo");
+  expect(screen.getByRole("link", { name: "Edit your name and bio" }).getAttribute("href")).toBe("/account#profile-details");
   expect(screen.queryByRole("button", { name: "Report profile" })).toBeNull();
 });

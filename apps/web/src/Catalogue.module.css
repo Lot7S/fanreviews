@@ -354,19 +354,27 @@
   gap: 20px;
   position: relative;
 }
-.identity > span {
+.avatarWrap {
+  position: relative;
+  width: 112px;
+  margin-top: -56px;
+}
+.identity .avatar {
   display: grid;
   place-items: center;
   width: 112px;
   aspect-ratio: 1;
-  margin-top: -56px;
   background: linear-gradient(145deg, #ffbd84, #ff6735);
   color: #25141b;
   border: 6px solid #161922;
   border-radius: 50%;
   font: 800 46px system-ui;
+  overflow: hidden;
 }
-.identity > div {
+.avatar img { width: 100%; height: 100%; object-fit: cover; }
+.identity .camera { position: absolute; right: -3px; bottom: 0; padding: 7px; border-radius: 50%; background: #ff6b35; font-size: 18px; line-height: 1; }
+.identity .nameEdit { display: inline-flex; vertical-align: middle; padding: 4px 9px; font-size: 22px; }
+.identity > div:not(.avatarWrap) {
   flex: 1 1 200px;
 }
 .identity small {
@@ -399,13 +407,13 @@
 }
 @media (max-width: 600px) {
   .profileNav strong,
-  .identity > div {
+  .identity > div:not(.avatarWrap) {
     flex-basis: 100%;
   }
   .identity {
     gap: 12px;
   }
-  .identity > span {
+  .identity .avatar, .avatarWrap {
     width: 88px;
     font-size: 36px;
   }

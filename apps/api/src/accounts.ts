@@ -18,6 +18,9 @@ import { z } from "zod";
 import type { Pool, PoolClient } from "pg";
 import { deliver } from "./mail.js";
 import express from "express";
+import multer from "multer";
+import sharp from "sharp";
+import { v2 as cloudinary } from "cloudinary";
 
 type Identity = { email: string; subject: string };
 declare module "express-session" {
@@ -172,7 +175,7 @@ export function accounts(pool: Pool, port: number) {
       const {
         rows: [member],
       } = await pool.query(
-        `SELECT m.id,email,username,bio,role,
+      `SELECT m.id,email,username,bio,role,avatar_url,
 exists(select 1 from fanreviewz.identities where member_id=m.id and provider='local') as local,
 exists(select 1 from fanreviewz.identities where member_id=m.id and provider='google') as google
 FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
@@ -380,7 +383,7 @@ FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
     const {
       rows: [u],
     } = await pool.query(
-      "SELECT id,username,bio FROM fanreviewz.members WHERE id=$1 AND state='active'",
+      "SELECT id,username,bio,avatar_url FROM fanreviewz.members WHERE id=$1 AND state='active'",
       [id],
     );
     if (!u) return fail(res, 404, "Profile unavailable.");
@@ -396,6 +399,34 @@ FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
     );
     if (!r.rowCount) return fail(res, 409, "Refresh your profile.");
     res.sendStatus(204);
+  });
+  const avatarUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 5 * 1024 * 1024, files: 1 } });
+  router.post("/me/avatar", member, limit(10, 60, "avatar-uploads"), (req, res, next) => {
+    avatarUpload.single("avatar")(req, res, (error) => error ? fail(res, 400, "Choose one image under 5 MB.") : next());
+  }, async (req, res) => {
+    if (!req.file) return fail(res, 422, "Choose a profile image.");
+    if (!process.env.CLOUDINARY_URL) return fail(res, 503, "Image uploads are unavailable.");
+    let publicId: string | undefined;
+    try {
+      const image = sharp(req.file.buffer, { limitInputPixels: 20000000, animated: true });
+      const meta = await image.metadata();
+      if (!["jpeg", "png", "webp"].includes(meta.format || "") || (meta.pages || 1) > 1)
+        return fail(res, 415, "Use a non-animated JPEG, PNG or WebP image.");
+      const encoded = await image.rotate().resize(512, 512, { fit: "cover" }).webp({ quality: 85 }).toBuffer();
+      publicId = `fanreviewz/avatars/${random()}`;
+      const uploaded = await new Promise<{ secure_url: string }>((resolve, reject) => {
+        const stream = cloudinary.uploader.upload_stream({ public_id: publicId, resource_type: "image" }, (error, result) => error || !result ? reject(error) : resolve(result));
+        stream.end(encoded);
+      });
+      const old = await pool.query("SELECT avatar_public_id FROM fanreviewz.members WHERE id=$1 AND state='active'", [req.session.uid]);
+      const previous = await pool.query("UPDATE fanreviewz.members SET avatar_url=$1,avatar_public_id=$2 WHERE id=$3 AND state='active' RETURNING id", [uploaded.secure_url, publicId, req.session.uid]);
+      if (!previous.rowCount) { await cloudinary.uploader.destroy(publicId); return fail(res, 409, "Profile changed. Refresh and try again."); }
+      if (old.rows[0]?.avatar_public_id) void cloudinary.uploader.destroy(old.rows[0].avatar_public_id).catch(() => {});
+      return res.json({ data: { avatar_url: uploaded.secure_url } });
+    } catch {
+      if (publicId) await cloudinary.uploader.destroy(publicId).catch(() => {});
+      return fail(res, 422, "The image could not be uploaded. Try a JPEG, PNG or WebP under 5 MB.");
+    }
   });
   router.post(
     ["/me/password", "/me/identities/local"],
