@@ -283,6 +283,9 @@
   align-items: center;
   gap: 10px;
 }
+.detailBack {
+  margin: 4px 0 18px;
+}
 .profileNav strong {
   margin-right: auto;
   font-size: 24px;
@@ -371,9 +374,27 @@
   font: 800 46px system-ui;
   overflow: hidden;
 }
-.avatar img { width: 100%; height: 100%; object-fit: cover; }
-.identity .camera { position: absolute; right: -3px; bottom: 0; padding: 7px; border-radius: 50%; background: #ff6b35; font-size: 18px; line-height: 1; }
-.identity .nameEdit { display: inline-flex; vertical-align: middle; padding: 4px 9px; font-size: 22px; }
+.avatar img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.identity .camera {
+  position: absolute;
+  right: -3px;
+  bottom: 0;
+  padding: 7px;
+  border-radius: 50%;
+  background: #ff6b35;
+  font-size: 18px;
+  line-height: 1;
+}
+.identity .nameEdit {
+  display: inline-flex;
+  vertical-align: middle;
+  padding: 4px 9px;
+  font-size: 22px;
+}
 .identity > div:not(.avatarWrap) {
   flex: 1 1 200px;
 }
@@ -413,7 +434,8 @@
   .identity {
     gap: 12px;
   }
-  .identity .avatar, .avatarWrap {
+  .identity .avatar,
+  .avatarWrap {
     width: 88px;
     font-size: 36px;
   }
@@ -432,6 +454,7 @@
   min-width: 0;
 }
 .discoverNav a,
+.discoverNav button,
 .reviewActions a,
 .reviewActions button {
   display: inline-block;
@@ -444,6 +467,10 @@
   font-size: 14px;
   font-weight: 600;
   overflow-wrap: anywhere;
+}
+.discoverNav button {
+  cursor: pointer;
+  font-family: inherit;
 }
 .discoverNav a:first-child {
   background: #ff6b351a;
@@ -572,6 +599,131 @@
 }
 .sectionTitle {
   margin: 36px 0 18px;
+}
+.uploadIntro {
+  color: #b4bac8;
+  margin: -8px 0 20px;
+}
+.uploadGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 340px), 1fr));
+  gap: 16px;
+}
+.page .uploadCard {
+  display: grid;
+  grid-template-columns: 86px minmax(0, 1fr);
+  gap: 16px;
+  padding: 16px;
+  border: 1px solid #323745;
+  border-radius: 16px;
+  background: #171a22;
+  min-width: 0;
+}
+.uploadCard > img,
+.uploadPlaceholder {
+  width: 86px;
+  height: 126px;
+  object-fit: cover;
+  border-radius: 10px;
+  background: #252936;
+}
+.uploadPlaceholder {
+  display: grid;
+  place-items: center;
+  color: #ffb492;
+  font-weight: 800;
+}
+.uploadDetails {
+  min-width: 0;
+}
+.uploadDetails > a {
+  color: #fff;
+  font-size: 18px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.uploadDetails p {
+  color: #b4bac8;
+  margin: 8px 0;
+}
+.uploadDetails small {
+  color: #ffb492;
+}
+.uploadActions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 16px;
+}
+.uploadEditor,
+.uploadConfirm {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 12px;
+  padding-top: 16px;
+  border-top: 1px solid #323745;
+}
+.uploadEditor label {
+  display: grid;
+  gap: 6px;
+}
+.uploadEditor fieldset {
+  border: 1px solid #323745;
+  border-radius: 10px;
+}
+.uploadEditor fieldset label {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 18px;
+  gap: 7px;
+}
+.uploadEditor input:not([type="checkbox"]),
+.uploadEditor select,
+.uploadEditor textarea {
+  width: 100%;
+  min-width: 0;
+}
+.uploadConfirm p {
+  margin: 0;
+}
+.profilePagination {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 20px;
+}
+.profilePagination span {
+  color: #d6d9e3;
+  font-weight: 700;
+}
+.profilePagination button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+.editFlashLayer {
+  position: fixed;
+  z-index: 50;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  pointer-events: none;
+}
+.page .editFlash {
+  width: max-content;
+  max-width: min(520px, 100%);
+  margin: 0;
+  padding: 18px 24px;
+  border: 1px solid #ffb492;
+  border-radius: 14px;
+  background: #32241f;
+  color: #fff;
+  box-shadow: 0 20px 48px #000b;
+  font-weight: 700;
+  text-align: center;
 }
 .page .card {
   align-content: start;
@@ -860,7 +1012,7 @@
   margin: 10px 0;
   line-height: 1.65;
 }
-.movieHero > div > p:nth-of-type(-n + 2) {
+.movieHero .titleMeta {
   display: inline-block;
   color: #ffbf9f;
   font-size: 14px;
@@ -868,6 +1020,38 @@
   padding: 5px 12px;
   border-radius: 20px;
   margin: 0 8px 6px 0;
+}
+.movieHero .postedBy {
+  margin: 0 0 18px;
+  color: #e4d5d4;
+}
+.postedBy a {
+  color: #ffbf9f;
+  font-weight: 700;
+  text-underline-offset: 3px;
+}
+.detailEditor {
+  margin: 0 0 20px;
+  text-align: left;
+}
+.detailEditor > button {
+  border: 1px solid #b5786c;
+  border-radius: 10px;
+  padding: 10px 16px;
+  background: #35232b;
+  color: #ffe0cd;
+  cursor: pointer;
+}
+.page .detailEditor form {
+  margin-top: 14px;
+  max-width: 680px;
+  display: grid;
+  gap: 14px;
+}
+.detailEditor fieldset {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
 }
 .community p {
   border-top: 1px solid #ffffff24;

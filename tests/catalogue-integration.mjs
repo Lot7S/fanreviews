@@ -7,6 +7,7 @@ import { Buffer } from "node:buffer";
 import { URL } from "node:url";
 import { randomBytes } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { setTimeout, clearTimeout } from "node:timers";
 import express from "express";
 import pg from "pg";
 import request from "supertest";
@@ -17,6 +18,7 @@ import { accounts } from "../apps/api/dist/accounts.js";
 import { moderation } from "../apps/api/dist/moderation.js";
 import { sharedRateStore } from "../apps/api/dist/rate-store.js";
 import { createApp } from "../apps/api/dist/app.js";
+import { titleEvents } from "../apps/api/dist/title-events.js";
 
 if (!process.env.DATABASE_URL) throw Error("DATABASE_URL is required");
 const name = `fanreviewz_test_${randomBytes(6).toString("hex")}`;
@@ -24,6 +26,7 @@ const admin = new pg.Pool({ connectionString: process.env.DATABASE_URL });
 const url = new URL(process.env.DATABASE_URL);
 url.pathname = `/${name}`;
 let pool;
+let liveTitles;
 let created = false;
 const originalFetch = globalThis.fetch;
 const realToken = process.env.TMDB_READ_TOKEN;
@@ -82,6 +85,8 @@ try {
     };
     next();
   });
+  liveTitles = titleEvents(url.toString());
+  app.use("/api/v1", liveTitles.router);
   app.use("/api/v1", catalogue(pool));
   app.use("/api/v1", reviews(pool));
   app.use("/api/v1", moderation(pool));
@@ -805,6 +810,25 @@ try {
     .expect(200);
   assert.equal(secondPage.body.data.length, 1);
   assert.equal(secondPage.body.nextCursor, null);
+  const shortPage = await request(app)
+    .get(`/api/v1/reviews?titleId=${pageTitle.rows[0].id}&limit=10`)
+    .expect(200);
+  assert.equal(shortPage.body.data.length, 10);
+  assert.ok(shortPage.body.nextCursor);
+  const shortSecond = await request(app)
+    .get(
+      `/api/v1/reviews?titleId=${pageTitle.rows[0].id}&limit=10&cursor=${encodeURIComponent(shortPage.body.nextCursor)}`,
+    )
+    .expect(200);
+  assert.equal(shortSecond.body.data.length, 10);
+  assert.equal(
+    new Set([...shortPage.body.data, ...shortSecond.body.data].map((r) => r.id))
+      .size,
+    20,
+  );
+  await request(app)
+    .get(`/api/v1/reviews?titleId=${pageTitle.rows[0].id}&limit=11`)
+    .expect(422);
   assert.equal(
     new Set([...firstPage.body.data, ...secondPage.body.data].map((r) => r.id))
       .size,
@@ -921,11 +945,214 @@ try {
   );
   await adminAgent.get("/api/v1/admin/reports").expect(401);
   console.log("Real session, sign-in, CSRF and logout checks passed.");
+  const ownerMember = await pool.query(
+    "INSERT INTO fanreviewz.members(email,username) VALUES('owner-upload@example.invalid','owner_upload') RETURNING id",
+  );
+  actor = ownerMember.rows[0].id;
+  const ownerDraft = await request(app)
+    .post("/api/v1/titles")
+    .send({
+      name: "Owner Draft",
+      releaseYear: 2031,
+      format: "movie",
+      classifications: [],
+      synopsis: "First draft",
+    })
+    .expect(201);
+  const ownerTitleId = ownerDraft.body.data.id;
+  const ownerDetail = await request(app)
+    .get(`/api/v1/titles/${ownerTitleId}`)
+    .expect(200);
+  assert.equal(ownerDetail.body.data.uploader_name, "owner_upload");
+  assert.equal(String(ownerDetail.body.data.uploader_id), String(actor));
+  assert.equal(ownerDetail.body.data.posted_by_you, true);
+  assert.equal(ownerDetail.body.data.can_edit_title, true);
+  assert.equal(ownerDetail.body.data.version, 1);
+  const uploaded = await request(app)
+    .get(`/api/v1/members/${actor}/titles`)
+    .expect(200);
+  assert.ok(
+    uploaded.body.data.some(
+      (title) =>
+        String(title.id) === String(ownerTitleId) &&
+        title.can_edit &&
+        title.can_delete,
+    ),
+  );
+  actor = adminId;
+  const visitorDetail = await request(app)
+    .get(`/api/v1/titles/${ownerTitleId}`)
+    .expect(200);
+  assert.equal(visitorDetail.body.data.posted_by_you, false);
+  assert.equal(visitorDetail.body.data.can_edit_title, false);
+  await request(app)
+    .patch(`/api/v1/titles/${ownerTitleId}`)
+    .send({
+      version: 1,
+      name: "Other Edit",
+      releaseYear: 2031,
+      format: "movie",
+      classifications: [],
+      synopsis: "",
+    })
+    .expect(404);
+  await request(app)
+    .delete(`/api/v1/titles/${ownerTitleId}`)
+    .send({ version: 1 })
+    .expect(404);
+  actor = ownerMember.rows[0].id;
+  await request(app)
+    .patch(`/api/v1/titles/${ownerTitleId}`)
+    .send({
+      version: 1,
+      name: "Owner Draft Corrected",
+      releaseYear: 2031,
+      format: "movie",
+      classifications: ["animation"],
+      synopsis: "Corrected",
+    })
+    .expect(200);
+  await pool.query(
+    "UPDATE fanreviewz.titles SET verification='verified' WHERE id=$1",
+    [ownerTitleId],
+  );
+  const approvedUpload = await request(app)
+    .get(`/api/v1/members/${actor}/titles`)
+    .expect(200);
+  assert.ok(
+    approvedUpload.body.data.find(
+      (title) => String(title.id) === String(ownerTitleId),
+    ).can_edit,
+  );
+  await request(app)
+    .patch(`/api/v1/titles/${ownerTitleId}`)
+    .send({
+      version: 2,
+      name: "Owner Draft Final",
+      releaseYear: 2031,
+      format: "movie",
+      classifications: ["animation"],
+      synopsis: "Final correction",
+    })
+    .expect(200);
+  const correctedStatus = await pool.query(
+    "SELECT verification FROM fanreviewz.titles WHERE id=$1",
+    [ownerTitleId],
+  );
+  assert.equal(correctedStatus.rows[0].verification, "unverified");
+  actor = adminId;
+  await request(app)
+    .put(`/api/v1/titles/${ownerTitleId}/my-review`)
+    .set("If-None-Match", "*")
+    .send({ score: 75, body: null, spoiler: false })
+    .expect(201);
+  actor = ownerMember.rows[0].id;
+  const sharedUpload = await request(app)
+    .get(`/api/v1/members/${actor}/titles`)
+    .expect(200);
+  const sharedControls = sharedUpload.body.data.find(
+    (title) => String(title.id) === String(ownerTitleId),
+  );
+  assert.ok(sharedControls?.can_edit && sharedControls?.can_delete);
+  await request(app)
+    .patch(`/api/v1/titles/${ownerTitleId}`)
+    .send({
+      version: 3,
+      name: "Owner Draft With Rating",
+      releaseYear: 2031,
+      format: "movie",
+      classifications: ["animation"],
+      synopsis: "Owner correction after a rating",
+    })
+    .expect(200);
+  await request(app)
+    .delete(`/api/v1/titles/${ownerTitleId}`)
+    .send({ version: 4 })
+    .expect(204);
+  await request(app).get(`/api/v1/titles/${ownerTitleId}`).expect(404);
+  const disposable = await request(app)
+    .post("/api/v1/titles")
+    .send({
+      name: "Accidental Owner Upload",
+      releaseYear: 2032,
+      format: "movie",
+      classifications: [],
+      synopsis: "",
+    })
+    .expect(201);
+  await request(app)
+    .delete(`/api/v1/titles/${disposable.body.data.id}`)
+    .send({ version: 1 })
+    .expect(204);
+  await request(app)
+    .get(`/api/v1/titles/${disposable.body.data.id}`)
+    .expect(404);
+  await pool.query(
+    "INSERT INTO fanreviewz.titles(name,format,submitted_by) SELECT 'Profile page title '||n,'movie',$1 FROM generate_series(1,12) n",
+    [ownerMember.rows[0].id],
+  );
+  const titlePageOne = await request(app)
+    .get(`/api/v1/members/${ownerMember.rows[0].id}/titles`)
+    .expect(200);
+  assert.equal(titlePageOne.body.data.length, 6);
+  assert.equal(titlePageOne.body.nextPage, 2);
+  const titlePageTwo = await request(app)
+    .get(`/api/v1/members/${ownerMember.rows[0].id}/titles?page=2`)
+    .expect(200);
+  assert.equal(titlePageTwo.body.data.length, 6);
+  assert.equal(titlePageTwo.body.nextPage, null);
+  await pool.query(
+    "INSERT INTO fanreviewz.titles(name,format) SELECT 'Discover Pagination '||n,'movie' FROM generate_series(1,20) n",
+  );
+  const discoverFirst = await request(app)
+    .get("/api/v1/titles?q=Discover%20Pagination")
+    .expect(200);
+  assert.equal(discoverFirst.body.data.length, 18);
+  assert.equal(discoverFirst.body.nextPage, 2);
+  const discoverSecond = await request(app)
+    .get("/api/v1/titles?q=Discover%20Pagination&page=2")
+    .expect(200);
+  assert.equal(discoverSecond.body.data.length, 2);
+  assert.equal(discoverSecond.body.nextPage, null);
+  await request(app).get("/api/v1/titles?page=0").expect(422);
+  const liveServer = app.listen(0, "127.0.0.1");
+  const liveAbort = new globalThis.AbortController();
+  const liveTimeout = setTimeout(() => liveAbort.abort(), 15000);
+  try {
+    if (!liveServer.listening)
+      await new Promise((resolve) => liveServer.once("listening", resolve));
+    const address = liveServer.address();
+    assert.ok(address && typeof address !== "string");
+    const stream = await originalFetch(
+      `http://127.0.0.1:${address.port}/api/v1/titles/events`,
+      { signal: liveAbort.signal },
+    );
+    assert.equal(stream.status, 200);
+    assert.match(stream.headers.get("content-type"), /text\/event-stream/);
+    const reader = stream.body.getReader();
+    assert.match(new globalThis.TextDecoder().decode((await reader.read()).value), /connected/);
+    const announcement = reader.read();
+    await request(app)
+      .post("/api/v1/titles")
+      .send({ ...submit, name: "Live update probe" })
+      .expect(201);
+    assert.match(new globalThis.TextDecoder().decode((await announcement).value), /event: title/);
+    console.log("Live title announcement reached another connected client.");
+  } finally {
+    clearTimeout(liveTimeout);
+    liveAbort.abort();
+    await liveTitles.close();
+    await new Promise((resolve) => liveServer.close(resolve));
+  }
+  console.log(
+    "Owner title listing, correction and deletion passed, including a title with another member's rating.",
+  );
   console.log(
     "Catalogue integration checks passed: categories, duplicates, remakes, invalid uploads, concurrent imports and provider outage.",
   );
 } finally {
   globalThis.fetch = originalFetch;
+  if (liveTitles) await liveTitles.close();
   if (pool) await pool.end();
   if (created) await admin.query(`DROP DATABASE "${name}"`);
   await admin.end();

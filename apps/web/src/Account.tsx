@@ -1,5 +1,6 @@
 import { useState, useEffect, type FormEvent } from "react";
 import styles from "./Account.module.css";
+import { BackLink } from "./BackLink";
 type Member = {
   id: string;
   username: string;
@@ -19,8 +20,6 @@ type Session = {
 window.addEventListener("hashchange", () => {
   if (/^#(register|reset)=/.test(location.hash)) location.reload();
 });
-const fragment = new URLSearchParams(location.hash.slice(1));
-const token = fragment.get("register") || fragment.get("reset");
 const labels = {
   login: "Welcome back",
   register: "Join FanReviewz",
@@ -35,11 +34,6 @@ const labels = {
   add: "Add a password",
 };
 type Mode = keyof typeof labels;
-const first: Mode = fragment.has("register")
-  ? "verify"
-  : fragment.has("reset")
-    ? "reset"
-    : "login";
 const endpoints: Record<Mode, string> = {
   login: "auth/login",
   verify: "auth/verify",
@@ -54,10 +48,29 @@ const endpoints: Record<Mode, string> = {
   add: "me/identities/local",
 };
 export function Account() {
+  const [{ token, requestedRegister, first }] = useState(() => {
+    const fragment = new URLSearchParams(location.hash.slice(1));
+    const requestedRegister = new URLSearchParams(location.search).get("mode") === "register";
+    const first: Mode = fragment.has("register")
+      ? "verify"
+      : fragment.has("reset")
+        ? "reset"
+        : requestedRegister
+          ? "register"
+          : "login";
+    return {
+      token: fragment.get("register") || fragment.get("reset"),
+      requestedRegister,
+      first,
+    };
+  });
   const [mode, setMode] = useState<Mode>(first),
     [session, setSession] = useState<Session>(),
     [busy, setBusy] = useState(false);
   const [photoBusy, setPhotoBusy] = useState(false);
+  const [linkNotice, setLinkNotice] = useState(
+    new URLSearchParams(location.search).get("auth") === "link-google",
+  );
   const [note, message] = useState(
     location.search.includes("auth=failed")
       ? "Google sign-in failed. Check the linked account."
@@ -74,17 +87,32 @@ export function Account() {
     if (!r.ok) throw Error("Session expired. Reload to continue.");
     const s: Session = (await r.json()).data;
     setSession(s);
-    setMode(target ?? (s.pending ? "google" : s.member ? "profile" : "login"));
+    setMode(
+      target === "register" && (s.pending || s.member)
+        ? s.pending
+          ? "google"
+          : "profile"
+        : target ?? (s.pending ? "google" : s.member ? "profile" : "login"),
+    );
     return s;
   }
   useEffect(() => {
     // Keep the fragment until main.tsx has selected the account page.
     // Then remove the single-use token from the visible URL.
     if (token) history.replaceState(null, "", location.pathname);
-    refresh(token ? first : undefined).catch((e) => message(e.message));
+    refresh(token || requestedRegister ? first : undefined).catch((e) => message(e.message));
   }, []);
   useEffect(() => {
-    if (mode === "profile" && (location.hash === "#photo" || location.hash === "#profile-details"))
+    if (!linkNotice) return;
+    history.replaceState(null, "", location.pathname + location.hash);
+    const timeout = window.setTimeout(() => setLinkNotice(false), 3000);
+    return () => window.clearTimeout(timeout);
+  }, [linkNotice]);
+  useEffect(() => {
+    if (
+      mode === "profile" &&
+      (location.hash === "#photo" || location.hash === "#profile-details")
+    )
       document.getElementById(location.hash.slice(1))?.scrollIntoView();
   }, [mode]);
   async function uploadPhoto(event: FormEvent<HTMLFormElement>) {
@@ -94,13 +122,23 @@ export function Account() {
     setPhotoBusy(true);
     message("");
     try {
-      const response = await fetch("/api/v1/me/avatar", { method: "POST", headers: { "X-CSRF-Token": session.csrfToken }, body: new FormData(form) });
-      if (!response.ok) throw Error((await response.json()).error?.message || "Could not save photo.");
+      const response = await fetch("/api/v1/me/avatar", {
+        method: "POST",
+        headers: { "X-CSRF-Token": session.csrfToken },
+        body: new FormData(form),
+      });
+      if (!response.ok)
+        throw Error(
+          (await response.json()).error?.message || "Could not save photo.",
+        );
       await refresh("profile");
       form.reset();
       message("Profile photo saved.");
-    } catch (error) { message(error instanceof Error ? error.message : "Could not save photo."); }
-    finally { setPhotoBusy(false); }
+    } catch (error) {
+      message(error instanceof Error ? error.message : "Could not save photo.");
+    } finally {
+      setPhotoBusy(false);
+    }
   }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -109,10 +147,20 @@ export function Account() {
     const body = Object.fromEntries(new FormData(form));
     if (mode === "verify" || mode === "reset") body.token = token ?? "";
     if (typeof body.username === "string") body.username = body.username.trim();
-    const newPass = body.newPassword ?? (["verify", "reset"].includes(mode) ? body.password : undefined);
-    if (typeof newPass === "string" && (Array.from(newPass).length < 6 || !/[^\p{L}\p{N}\s]/u.test(newPass))) return message("Use at least 6 characters including a special character, such as !, @ or #.");
+    const newPass =
+      body.newPassword ??
+      (["verify", "reset"].includes(mode) ? body.password : undefined);
+    if (
+      typeof newPass === "string" &&
+      (Array.from(newPass).length < 6 || !/[^\p{L}\p{N}\s]/u.test(newPass))
+    )
+      return message(
+        "Use at least 6 characters including a special character, such as !, @ or #.",
+      );
     if (typeof newPass === "string" && body.confirmPassword !== newPass)
-      return message("Passwords do not match. Please enter the same password in both fields.");
+      return message(
+        "Passwords do not match. Please enter the same password in both fields.",
+      );
     delete body.confirmPassword;
     setBusy(true);
     message("");
@@ -138,11 +186,19 @@ export function Account() {
       );
       if (!r.ok) throw Error((await r.json()).error.message);
       if (mode === "register" && (await r.json()).data?.existing) {
-        setMode("login"); message("You already have an account. Please sign in instead using your password or Google."); return;
+        setMode("login");
+        message(
+          "You already have an account. Please sign in instead using your password or Google.",
+        );
+        return;
       }
       form.reset();
       const updated = await refresh();
-      if (!logout && updated.member && ["login", "google", "profile"].includes(mode)) {
+      if (
+        !logout &&
+        updated.member &&
+        ["login", "google", "profile"].includes(mode)
+      ) {
         location.assign(`/members/${updated.member.id}`);
         return;
       }
@@ -181,8 +237,39 @@ export function Account() {
   const field = (name: string, label: string, kind: string, auto: string) => (
     <label>
       {label}
-      <span className={styles.passwordField}><input name={name} type={kind === "password" && visible[name] ? "text" : kind} required autoComplete={auto} />
-      {kind === "password" && <button type="button" className={styles.eye} aria-label={(visible[name] ? "Hide " : "Show ") + label.toLowerCase()} aria-pressed={!!visible[name]} onClick={() => setVisible(v => ({...v, [name]: !v[name]}))}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z"/><circle cx="12" cy="12" r="3"/>{visible[name] && <path d="m3 3 18 18"/>}</svg></button>}</span>
+      <span className={styles.passwordField}>
+        <input
+          name={name}
+          type={kind === "password" && visible[name] ? "text" : kind}
+          required
+          autoComplete={auto}
+        />
+        {kind === "password" && (
+          <button
+            type="button"
+            className={styles.eye}
+            aria-label={
+              (visible[name] ? "Hide " : "Show ") + label.toLowerCase()
+            }
+            aria-pressed={!!visible[name]}
+            onClick={() => setVisible((v) => ({ ...v, [name]: !v[name] }))}
+          >
+            <svg
+              width="22"
+              height="22"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="2"
+              aria-hidden="true"
+            >
+              <path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Z" />
+              <circle cx="12" cy="12" r="3" />
+              {visible[name] && <path d="m3 3 18 18" />}
+            </svg>
+          </button>
+        )}
+      </span>
     </label>
   );
   const google = (linking = false) => (
@@ -201,6 +288,11 @@ export function Account() {
   );
   return (
     <main className={styles.page}>
+      {linkNotice && (
+        <p role="alert" className={styles.linkNotice}>
+          This email already has an account. Sign in with your password to link Google.
+        </p>
+      )}
       <aside>
         <div className={styles.brand}>
           <svg viewBox="0 0 32 32" width="34" aria-hidden="true">
@@ -225,9 +317,12 @@ export function Account() {
       </aside>
       <section>
         <div className={styles.content}>
-          <a className={styles.discover} href="/">
-            ← Back to Discover
-          </a>
+          <div className={styles.returnLinks}>
+            <BackLink className={styles.discover} />
+            <a className={styles.discover} href="/">
+              Discover
+            </a>
+          </div>
           <h1>{labels[mode]}</h1>
           {!session && !note && <p>Connecting…</p>}
           {session && (
@@ -243,22 +338,63 @@ export function Account() {
               {mode === "forgot" && (
                 <p>Enter your email to request a single-use reset link.</p>
               )}
-              {mode === "profile" && <><p>Signed in as <strong>{user?.username}</strong> · {user?.email}</p><a className={styles.discover} href={`/members/${user?.id}`}>View your public profile →</a>{user?.role === "admin" && <p><a href="/admin">Open moderation dashboard →</a></p>}</>}
+              {mode === "profile" && (
+                <>
+                  <p>
+                    Signed in as <strong>{user?.username}</strong> ·{" "}
+                    {user?.email}
+                  </p>
+                  <a className={styles.discover} href={`/members/${user?.id}`}>
+                    View your public profile →
+                  </a>
+                  {user?.role === "admin" && (
+                    <p>
+                      <a href="/admin">Open moderation dashboard →</a>
+                    </p>
+                  )}
+                </>
+              )}
               {mode === "remove" && (
                 <p>
                   This permanently deletes your account. Confirm your identity
                   before continuing.
                 </p>
               )}
-              {mode === "profile" && <div id="photo" className={styles.photoPanel}>
-                <div className={styles.photoPreview}>{user?.avatar_url ? <img src={user.avatar_url} alt="Your profile" /> : user?.username?.[0]?.toUpperCase()}</div>
-                <form onSubmit={uploadPhoto}>
-                  <label>Profile photo <input name="avatar" type="file" accept="image/jpeg,image/png,image/webp" required /></label>
-                  <small>JPEG, PNG or WebP, up to 5 MB.</small>
-                  <button className={styles.primary} disabled={photoBusy}>{photoBusy ? "Uploading…" : user?.avatar_url ? "Change photo" : "Save photo"}</button>
-                </form>
-              </div>}
-              {mode === "profile" && <h2 id="profile-details" className={styles.detailsHeading}>Edit name and bio</h2>}
+              {mode === "profile" && (
+                <div id="photo" className={styles.photoPanel}>
+                  <div className={styles.photoPreview}>
+                    {user?.avatar_url ? (
+                      <img src={user.avatar_url} alt="Your profile" />
+                    ) : (
+                      user?.username?.[0]?.toUpperCase()
+                    )}
+                  </div>
+                  <form onSubmit={uploadPhoto}>
+                    <label>
+                      Profile photo{" "}
+                      <input
+                        name="avatar"
+                        type="file"
+                        accept="image/jpeg,image/png,image/webp"
+                        required
+                      />
+                    </label>
+                    <small>JPEG, PNG or WebP, up to 5 MB.</small>
+                    <button className={styles.primary} disabled={photoBusy}>
+                      {photoBusy
+                        ? "Uploading…"
+                        : user?.avatar_url
+                          ? "Change photo"
+                          : "Save photo"}
+                    </button>
+                  </form>
+                </div>
+              )}
+              {mode === "profile" && (
+                <h2 id="profile-details" className={styles.detailsHeading}>
+                  Edit name and bio
+                </h2>
+              )}
               <form key={mode + (user?.username || "")} onSubmit={submit}>
                 {["login", "register", "forgot"].includes(mode) &&
                   field("email", "Email", "email", "email")}
@@ -305,8 +441,16 @@ export function Account() {
                       "password",
                       "new-password",
                     )}
-                    {field("confirmPassword", "Confirm new password", "password", "new-password")}
-                    <small>At least 6 characters including a special character, such as !, @ or #. Longer passwords are safer.</small>
+                    {field(
+                      "confirmPassword",
+                      "Confirm new password",
+                      "password",
+                      "new-password",
+                    )}
+                    <small>
+                      At least 6 characters including a special character, such
+                      as !, @ or #. Longer passwords are safer.
+                    </small>
                   </>
                 )}
                 {mode === "login" && link("forgot", "Forgot password?")}

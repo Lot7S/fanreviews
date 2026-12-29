@@ -57,7 +57,9 @@ export function accounts(pool: Pool, port: number) {
     auth = new passport.Passport();
   const production = process.env.NODE_ENV === "production";
   const origin =
-    (process.env.TEST_MAIL_DIR ? undefined : process.env.APP_ORIGIN) ||
+    (process.env.TEST_MAIL_DIR
+      ? undefined
+      : process.env.APP_ORIGIN || (production ? process.env.RENDER_EXTERNAL_URL : undefined)) ||
     "http://127.0.0.1:" + port;
   const secret = process.env.SESSION_SECRET;
   if (!secret || secret.length < 32)
@@ -67,10 +69,10 @@ export function accounts(pool: Pool, port: number) {
   if (
     production &&
     (!origin.startsWith("https://") ||
-      !process.env.SMTP_URL ||
+      !(process.env.SMTP_URL || process.env.BREVO_API_KEY) ||
       !process.env.MAIL_FROM)
   )
-    throw Error("Configure HTTPS APP_ORIGIN and email delivery");
+    throw Error("Configure HTTPS APP_ORIGIN and SMTP or Brevo API email delivery");
   const origins = production
     ? [origin]
     : [
@@ -589,16 +591,19 @@ FROM fanreviewz.members m WHERE id=$1 AND version=$2 AND state='active'`,
               (intent === "login" || uid === u.id)
             )
               await login(req, u);
-            else if (
-              !u &&
-              intent === "login" &&
-              !(
-                await pool.query(
-                  "SELECT 1 FROM fanreviewz.members WHERE email=$1",
-                  [identity.email],
-                )
-              ).rowCount
-            ) {
+            else if (!u && intent === "login") {
+              const {
+                rows: [sameEmail],
+              } = await pool.query(
+                "SELECT m.state, EXISTS(SELECT 1 FROM fanreviewz.identities i WHERE i.member_id=m.id AND i.provider='local') AS local FROM fanreviewz.members m WHERE m.email=$1",
+                [identity.email],
+              );
+              if (sameEmail)
+                return res.redirect(
+                  sameEmail.state === "active" && sameEmail.local
+                    ? "/account?auth=link-google"
+                    : "/account?auth=failed",
+                );
               await rotate(req);
               Object.assign(req.session, {
                 pending: identity,

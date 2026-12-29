@@ -217,6 +217,7 @@ export function catalogue(pool: Pool) {
           "INSERT INTO fanreviewz.external_titles VALUES('tmdb',$1,$2,$3)",
           [mediaType, String(id), added.rows[0].id],
         );
+        await client.query("SELECT pg_notify('fanreviewz_title_updates','created')");
         await client.query("COMMIT");
         return res.status(201).json({ data: added.rows[0] });
       } catch (e) {
@@ -321,6 +322,9 @@ export function catalogue(pool: Pool) {
             error: { message: "Title changed. Refresh and try again." },
           });
         }
+        void pool.query("SELECT pg_notify('fanreviewz_title_updates','poster')").catch(() =>
+          console.error("Could not announce poster update"),
+        );
         return res.status(201).json({ data: { url: result.secure_url } });
       } catch (error) {
         const providerStatus =
@@ -344,6 +348,16 @@ export function catalogue(pool: Pool) {
     },
   );
   router.get("/titles", async (req, res) => {
+    const rawPage = req.query.page ?? "1";
+    if (
+      typeof rawPage !== "string" ||
+      !/^\d{1,6}$/.test(rawPage) ||
+      Number(rawPage) < 1
+    )
+      return res
+        .status(422)
+        .json({ error: { message: "Invalid catalogue page." } });
+    const page = Number(rawPage);
     const q =
       typeof req.query.q === "string" ? req.query.q.trim().slice(0, 100) : "";
     const escaped = q.replace(/[\\%_]/g, "\\$&");
@@ -378,7 +392,7 @@ export function catalogue(pool: Pool) {
       mostReviewed: "s.written_count DESC,t.id ASC",
     }[f.sort];
     const result = await pool.query(
-      `WITH platform AS (SELECT avg(r.score) AS mean FROM fanreviewz.reviews r JOIN fanreviewz.members m ON m.id=r.member_id AND m.state='active' JOIN fanreviewz.titles t ON t.id=r.title_id AND t.verification='verified' AND t.merged_into IS NULL AND t.removed_at IS NULL WHERE r.state='active') SELECT t.id,t.name,t.release_year,t.format,t.classifications,t.genres,t.synopsis,t.poster_url,t.verification,t.production_status,s.average_score::float8,s.rating_count,s.written_count FROM fanreviewz.titles t CROSS JOIN platform CROSS JOIN LATERAL (SELECT avg(r.score) AS average_score,coalesce(sum(r.score),0) AS score_sum,count(*)::integer AS rating_count,count(r.body)::integer AS written_count FROM fanreviewz.reviews r JOIN fanreviewz.members m ON m.id=r.member_id AND m.state='active' WHERE r.title_id=t.id AND r.state='active') s WHERE t.name ILIKE $1 ESCAPE '\\' AND ($2='all' OR t.format=$2 OR $2=ANY(t.classifications)) AND t.merged_into IS NULL AND t.removed_at IS NULL AND ($3::int IS NULL OR t.release_year=$3) AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM unnest(t.genres) g WHERE lower(g)=lower($4))) AND ($5::numeric IS NULL OR s.average_score >= $5) AND ($6='recent' OR t.verification='verified') AND ($6<>'highest' OR (s.rating_count>=10 AND platform.mean IS NOT NULL)) AND ($6<>'mostRated' OR s.rating_count>0) AND ($6<>'mostReviewed' OR s.written_count>0) ORDER BY ${ordering} LIMIT 50`,
+      `WITH platform AS (SELECT avg(r.score) AS mean FROM fanreviewz.reviews r JOIN fanreviewz.members m ON m.id=r.member_id AND m.state='active' JOIN fanreviewz.titles t ON t.id=r.title_id AND t.verification='verified' AND t.merged_into IS NULL AND t.removed_at IS NULL WHERE r.state='active') SELECT t.id,t.name,t.release_year,t.format,t.classifications,t.genres,t.synopsis,t.poster_url,t.verification,t.production_status,s.average_score::float8,s.rating_count,s.written_count FROM fanreviewz.titles t CROSS JOIN platform CROSS JOIN LATERAL (SELECT avg(r.score) AS average_score,coalesce(sum(r.score),0) AS score_sum,count(*)::integer AS rating_count,count(r.body)::integer AS written_count FROM fanreviewz.reviews r JOIN fanreviewz.members m ON m.id=r.member_id AND m.state='active' WHERE r.title_id=t.id AND r.state='active') s WHERE t.name ILIKE $1 ESCAPE '\\' AND ($2='all' OR t.format=$2 OR $2=ANY(t.classifications)) AND t.merged_into IS NULL AND t.removed_at IS NULL AND ($3::int IS NULL OR t.release_year=$3) AND ($4::text IS NULL OR EXISTS (SELECT 1 FROM unnest(t.genres) g WHERE lower(g)=lower($4))) AND ($5::numeric IS NULL OR s.average_score >= $5) AND ($6='recent' OR t.verification='verified') AND ($6<>'highest' OR (s.rating_count>=10 AND platform.mean IS NOT NULL)) AND ($6<>'mostRated' OR s.rating_count>0) AND ($6<>'mostReviewed' OR s.written_count>0) ORDER BY ${ordering} LIMIT 19 OFFSET $7`,
       [
         `%${escaped}%`,
         category,
@@ -386,28 +400,69 @@ export function catalogue(pool: Pool) {
         f.genre ?? null,
         f.minScore ?? null,
         f.sort,
+        (page - 1) * 18,
       ],
     );
-    return res.json({ data: result.rows });
+    return res.json({
+      data: result.rows.slice(0, 18),
+      page,
+      nextPage: result.rows.length > 18 ? page + 1 : null,
+    });
+  });
+  router.get("/members/:id/titles", async (req, res) => {
+    if (!/^\d{1,18}$/.test(req.params.id))
+      return res
+        .status(404)
+        .json({ error: { message: "Profile unavailable." } });
+    const rawPage = req.query.page ?? "1";
+    if (
+      typeof rawPage !== "string" ||
+      !/^\d{1,6}$/.test(rawPage) ||
+      Number(rawPage) < 1
+    )
+      return res.status(422).json({ error: { message: "Invalid page." } });
+    const page = Number(rawPage);
+    const owner = String(req.session.uid || "") === req.params.id;
+    const result = await pool.query(
+      `SELECT t.id,t.name,t.release_year,t.format,t.classifications,t.synopsis,t.poster_url,
+              t.verification,t.version,t.created_at,
+              true AS can_edit,
+              true AS can_delete
+       FROM fanreviewz.titles t
+       JOIN fanreviewz.members m ON m.id=t.submitted_by AND m.state='active'
+       WHERE t.submitted_by=$1 AND t.merged_into IS NULL AND t.removed_at IS NULL
+       ORDER BY t.created_at DESC,t.id DESC LIMIT 7 OFFSET $2`,
+      [req.params.id, (page - 1) * 6],
+    );
+    return res.json({
+      data: result.rows.slice(0, 6).map((title) => ({
+        ...title,
+        can_edit: owner && title.can_edit,
+        can_delete: owner && title.can_delete,
+      })),
+      nextPage: result.rows.length > 6 ? page + 1 : null,
+    });
   });
   router.get("/titles/:id", async (req, res) => {
     if (!/^\d{1,18}$/.test(req.params.id))
       return res.status(404).json({ error: { message: "Title not found." } });
     const result = await pool.query(
-      "SELECT t.id,t.name,t.release_year,t.format,t.classifications,t.genres,t.synopsis,t.poster_url,t.verification,t.production_status,t.submitted_by,s.average_score,s.rating_count,s.written_count FROM fanreviewz.titles t LEFT JOIN LATERAL (SELECT avg(r.score)::float8 AS average_score,count(*)::integer AS rating_count,count(r.body)::integer AS written_count FROM fanreviewz.reviews r JOIN fanreviewz.members m ON m.id=r.member_id AND m.state='active' WHERE r.title_id=t.id AND r.state='active') s ON true WHERE t.id=COALESCE((SELECT merged_into FROM fanreviewz.titles WHERE id=$1),$1) AND t.merged_into IS NULL AND t.removed_at IS NULL",
+      "SELECT t.id,t.version,t.name,t.release_year,t.format,t.classifications,t.genres,t.synopsis,t.poster_url,t.verification,t.production_status,t.submitted_by,u.username AS uploader_name,s.average_score,s.rating_count,s.written_count FROM fanreviewz.titles t LEFT JOIN fanreviewz.members u ON u.id=t.submitted_by AND u.state='active' LEFT JOIN LATERAL (SELECT avg(r.score)::float8 AS average_score,count(*)::integer AS rating_count,count(r.body)::integer AS written_count FROM fanreviewz.reviews r JOIN fanreviewz.members m ON m.id=r.member_id AND m.state='active' WHERE r.title_id=t.id AND r.state='active') s ON true WHERE t.id=COALESCE((SELECT merged_into FROM fanreviewz.titles WHERE id=$1),$1) AND t.merged_into IS NULL AND t.removed_at IS NULL",
       [req.params.id],
     );
     if (!result.rows[0])
       return res.status(404).json({ error: { message: "Title not found." } });
     const title = result.rows[0];
     const { submitted_by, ...publicTitle } = title;
+    const isUploader = Boolean(req.session.uid) && String(req.session.uid) === String(submitted_by);
     return res.json({
       data: {
         ...publicTitle,
+        uploader_id: title.uploader_name ? submitted_by : null,
+        posted_by_you: isUploader,
+        can_edit_title: isUploader,
         can_upload_poster:
-          Boolean(req.session.uid) &&
-          String(req.session.uid) === String(submitted_by) &&
-          !title.poster_url,
+          isUploader && !title.poster_url,
       },
     });
   });
@@ -501,6 +556,142 @@ export function catalogue(pool: Pool) {
       });
     }
   });
+  router.patch("/titles/:id", async (req, res) => {
+    if (!req.session.uid || !res.locals.member)
+      return res.status(401).json({ error: { message: "Sign in first." } });
+    if (!/^\d{1,18}$/.test(req.params.id))
+      return res.status(404).json({ error: { message: "Title not found." } });
+    const parsed = z
+      .strictObject({
+        version: z.number().int().positive(),
+        name: z.string().trim().min(1).max(200),
+        releaseYear: z.number().int().min(1888).max(2100).nullable(),
+        format: z.enum(["movie", "series"]),
+        classifications: z
+          .array(z.enum(["anime", "documentary", "animation"]))
+          .max(3)
+          .refine((values) => new Set(values).size === values.length),
+        synopsis: z.string().trim().max(2000),
+      })
+      .safeParse(req.body);
+    if (!parsed.success)
+      return res
+        .status(422)
+        .json({ error: { message: "Check the title details." } });
+    const d = parsed.data;
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const current = await client.query(
+        `SELECT t.version,t.verification
+         FROM fanreviewz.titles t WHERE t.id=$1 AND t.submitted_by=$2 AND t.merged_into IS NULL AND t.removed_at IS NULL FOR UPDATE`,
+        [req.params.id, req.session.uid],
+      );
+      const title = current.rows[0];
+      if (!title) {
+        await client.query("ROLLBACK");
+        return res
+          .status(404)
+          .json({ error: { message: "Title not found among your uploads." } });
+      }
+      if (title.version !== d.version) {
+        await client.query("ROLLBACK");
+        return res.status(412).json({
+          error: { message: "Title changed. Refresh before saving." },
+        });
+      }
+      await client.query(
+        "SELECT pg_advisory_xact_lock(hashtext(regexp_replace(lower(trim($1)), '[^[:alnum:]]+', '', 'g') || ':' || $2))",
+        [d.name, d.format],
+      );
+      const duplicate = await client.query(
+        "SELECT id FROM fanreviewz.titles WHERE id<>$4 AND regexp_replace(lower(trim(name)), '[^[:alnum:]]+', '', 'g')=regexp_replace(lower(trim($1)), '[^[:alnum:]]+', '', 'g') AND format=$2 AND release_year=$3 AND merged_into IS NULL AND removed_at IS NULL LIMIT 1",
+        [d.name, d.format, d.releaseYear, req.params.id],
+      );
+      if (duplicate.rowCount) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          error: {
+            message: "That title and year are already in FanReviewz.",
+          },
+        });
+      }
+      const updated = await client.query(
+        "UPDATE fanreviewz.titles SET name=$1,release_year=$2,format=$3,classifications=$4,synopsis=$5,verification='unverified',version=version+1 WHERE id=$6 RETURNING version",
+        [
+          d.name,
+          d.releaseYear,
+          d.format,
+          d.classifications,
+          d.synopsis,
+          req.params.id,
+        ],
+      );
+      await client.query("COMMIT");
+      return res.json({
+        data: { id: req.params.id, version: updated.rows[0].version },
+      });
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
+  router.delete("/titles/:id", async (req, res) => {
+    if (!req.session.uid || !res.locals.member)
+      return res.status(401).json({ error: { message: "Sign in first." } });
+    if (!/^\d{1,18}$/.test(req.params.id))
+      return res.status(404).json({ error: { message: "Title not found." } });
+    const parsed = z
+      .strictObject({ version: z.number().int().positive() })
+      .safeParse(req.body);
+    if (!parsed.success)
+      return res
+        .status(422)
+        .json({ error: { message: "Refresh this title before deleting it." } });
+    const client = await pool.connect();
+    try {
+      await client.query("BEGIN");
+      const current = await client.query(
+        `SELECT t.version
+         FROM fanreviewz.titles t WHERE t.id=$1 AND t.submitted_by=$2 AND t.merged_into IS NULL AND t.removed_at IS NULL FOR UPDATE`,
+        [req.params.id, req.session.uid],
+      );
+      const title = current.rows[0];
+      if (!title) {
+        await client.query("ROLLBACK");
+        return res
+          .status(404)
+          .json({ error: { message: "Title not found among your uploads." } });
+      }
+      if (title.version !== parsed.data.version) {
+        await client.query("ROLLBACK");
+        return res.status(412).json({
+          error: { message: "Title changed. Refresh before deleting." },
+        });
+      }
+      await client.query(
+        "DELETE FROM fanreviewz.external_titles WHERE title_id=$1",
+        [req.params.id],
+      );
+      await client.query(
+        "UPDATE fanreviewz.titles SET removed_at=now(),version=version+1 WHERE id=$1",
+        [req.params.id],
+      );
+      await client.query(
+        "UPDATE fanreviewz.reports SET state='resolved',resolution='title_removed_by_owner',resolved_at=now(),version=version+1 WHERE target_type='title' AND target_id=$1 AND state='open'",
+        [req.params.id],
+      );
+      await client.query("COMMIT");
+      return res.status(204).end();
+    } catch (error) {
+      await client.query("ROLLBACK");
+      throw error;
+    } finally {
+      client.release();
+    }
+  });
   router.post("/titles", async (req, res) => {
     if (!req.session.uid || !res.locals.member)
       return res
@@ -545,6 +736,7 @@ export function catalogue(pool: Pool) {
           t.genres,
         ],
       );
+      await client.query("SELECT pg_notify('fanreviewz_title_updates','created')");
       await client.query("COMMIT");
       return res.status(201).json({ data: result.rows[0] });
     } catch (error) {

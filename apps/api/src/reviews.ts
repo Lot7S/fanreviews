@@ -171,6 +171,15 @@ export function reviews(pool: Pool) {
   const fields =
     "r.id,r.title_id, t.name AS title_name,r.score::integer AS score,r.spoiler,r.written_at,m.id AS author_id,m.username,CASE WHEN r.spoiler THEN NULL ELSE r.body END AS body";
   router.get("/reviews", async (req, res) => {
+    const pageSize = req.query.limit === "10" ? 10 : 50;
+    if (
+      req.query.limit !== undefined &&
+      req.query.limit !== "10" &&
+      req.query.limit !== "50"
+    )
+      return res
+        .status(422)
+        .json({ error: { message: "Invalid review page size." } });
     const titleId =
       typeof req.query.titleId === "string" ? req.query.titleId : null;
     const memberId =
@@ -208,13 +217,13 @@ export function reviews(pool: Pool) {
       }
     }
     const r = await pool.query(
-      `SELECT ${fields},to_char(r.written_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at FROM fanreviewz.reviews r JOIN fanreviewz.members m ON m.id=r.member_id JOIN fanreviewz.titles t ON t.id=r.title_id WHERE r.body IS NOT NULL AND r.state='active' AND t.removed_at IS NULL AND t.merged_into IS NULL AND m.state='active' AND ($1::bigint IS NULL OR r.title_id=$1) AND ($2::bigint IS NULL OR r.member_id=$2) AND ($3::timestamptz IS NULL OR (r.written_at,r.id)<($3::timestamptz,$4::bigint)) ORDER BY r.written_at DESC,r.id DESC LIMIT 51`,
-      [titleId, memberId, anchor?.at ?? null, anchor?.id ?? null],
+      `SELECT ${fields},to_char(r.written_at AT TIME ZONE 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at FROM fanreviewz.reviews r JOIN fanreviewz.members m ON m.id=r.member_id JOIN fanreviewz.titles t ON t.id=r.title_id WHERE r.body IS NOT NULL AND r.state='active' AND t.removed_at IS NULL AND t.merged_into IS NULL AND m.state='active' AND ($1::bigint IS NULL OR r.title_id=$1) AND ($2::bigint IS NULL OR r.member_id=$2) AND ($3::timestamptz IS NULL OR (r.written_at,r.id)<($3::timestamptz,$4::bigint)) ORDER BY r.written_at DESC,r.id DESC LIMIT $5`,
+      [titleId, memberId, anchor?.at ?? null, anchor?.id ?? null, pageSize + 1],
     );
-    const rows = r.rows.slice(0, 50);
+    const rows = r.rows.slice(0, pageSize);
     const last = rows.at(-1);
     const nextCursor =
-      r.rows.length > 50 && last
+      r.rows.length > pageSize && last
         ? Buffer.from(
             JSON.stringify({
               at: last.cursor_at,

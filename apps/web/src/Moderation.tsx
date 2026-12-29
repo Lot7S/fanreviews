@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import styles from "./Moderation.module.css";
+import { BackLink } from "./BackLink";
 
 type Report = {
   id: string;
@@ -667,7 +668,7 @@ export function Moderation() {
         </p>
         <a href="/account">Go to account</a>
         <p>
-          <a href="/">Back to FanReviewz</a>
+          <BackLink /> · <a href="/">Discover</a>
         </p>
       </main>
     );
@@ -677,8 +678,8 @@ export function Moderation() {
         <h1>Moderation</h1>
         <p role="alert">{loadError}</p>
         <p>
-          <a href="/account">Go to account settings</a> ·{" "}
-          <a href="/">Back to Discover</a>
+          <a href="/account">Go to account settings</a> · <BackLink /> ·{" "}
+          <a href="/">Discover</a>
         </p>
         <button
           onClick={() =>
@@ -702,6 +703,7 @@ export function Moderation() {
           Fan<span>Reviewz</span>
         </a>
         <nav>
+          <BackLink />
           <a href="/">Discover</a>
           <a href="/account">Account</a>
         </nav>

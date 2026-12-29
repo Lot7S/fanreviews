@@ -9,6 +9,7 @@ export function createApp(
   catalogue?: Router,
   reviews?: Router,
   moderation?: Router,
+  titleUpdates?: Router,
 ) {
   const app = express();
   if (process.env.NODE_ENV === "production") {
@@ -42,6 +43,7 @@ export function createApp(
     }
   });
   if (accounts) app.use("/api/v1", accounts);
+  if (titleUpdates) app.use("/api/v1", titleUpdates);
   if (catalogue) app.use("/api/v1", catalogue);
   if (reviews) app.use("/api/v1", reviews);
   if (moderation) app.use("/api/v1", moderation);

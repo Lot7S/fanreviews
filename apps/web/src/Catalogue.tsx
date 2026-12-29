@@ -1,9 +1,11 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import styles from "./Catalogue.module.css";
 import { RecentReviews, ReviewSection } from "./Reviews";
+import { BackLink } from "./BackLink";
 
 type Title = {
   id: string;
+  version?: number;
   name: string;
   release_year: number | null;
   format: "movie" | "series";
@@ -13,6 +15,10 @@ type Title = {
   verification: string;
   poster_url: string | null;
   can_upload_poster?: boolean;
+  can_edit_title?: boolean;
+  uploader_id?: string | null;
+  uploader_name?: string | null;
+  posted_by_you?: boolean;
   production_status: string | null;
   average_score: number | null;
   rating_count: number;
@@ -34,6 +40,85 @@ function titleTypeLabel(title: Pick<Title, "format" | "classifications">) {
 }
 type Season = { number: number; name: string; episodeCount: number };
 type Episode = { number: number; name: string; airDate: string | null };
+function TitleDetailEditor({ title, token, onSaved }: {
+  title: Title;
+  token: string;
+  onSaved: (title: Title) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [draft, setDraft] = useState({
+    name: title.name,
+    year: title.release_year?.toString() || "",
+    format: title.format,
+    classifications: title.classifications,
+    synopsis: title.synopsis,
+  });
+  async function save(event: FormEvent) {
+    event.preventDefault();
+    if (busy || !title.version) return;
+    setBusy(true);
+    setNotice("");
+    try {
+      const response = await fetch(`/api/v1/titles/${title.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": token },
+        body: JSON.stringify({
+          version: title.version,
+          name: draft.name,
+          releaseYear: draft.year ? Number(draft.year) : null,
+          format: draft.format,
+          classifications: draft.classifications,
+          synopsis: draft.synopsis,
+        }),
+      });
+      const result = await response.json();
+      if (!response.ok) {
+        setNotice(result.error?.message || "Could not save title details.");
+        return;
+      }
+      const refreshed = await fetch(`/api/v1/titles/${title.id}`);
+      if (!refreshed.ok) throw Error();
+      const updated: Title = (await refreshed.json()).data;
+      onSaved(updated);
+      setDraft({
+        name: updated.name,
+        year: updated.release_year?.toString() || "",
+        format: updated.format,
+        classifications: updated.classifications,
+        synopsis: updated.synopsis,
+      });
+      setOpen(false);
+      setNotice("Title information saved.");
+    } catch {
+      setNotice("Could not refresh the title. Reload the page and check your changes.");
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className={styles.detailEditor}>
+      <button type="button" onClick={() => { setOpen(!open); setNotice(""); }}>
+        {open ? "Cancel editing" : "Edit title information"}
+      </button>
+      {notice && <p role="status">{notice}</p>}
+      {open && (
+        <form onSubmit={save}>
+          <h2>Edit title information</h2>
+          <label>Title name<input required maxLength={200} value={draft.name} onChange={(event) => setDraft({ ...draft, name: event.target.value })} /></label>
+          <label>Release year<input type="number" min="1888" max="2100" value={draft.year} onChange={(event) => setDraft({ ...draft, year: event.target.value })} /></label>
+          <label>Main format<select value={draft.format} onChange={(event) => setDraft({ ...draft, format: event.target.value as Title["format"] })}><option value="movie">Movie</option><option value="series">Series</option></select></label>
+          <fieldset><legend>Additional categories</legend>
+            {(["anime", "documentary", "animation"] as const).map((category) => <label key={category}><input type="checkbox" checked={draft.classifications.includes(category)} onChange={(event) => setDraft({ ...draft, classifications: event.target.checked ? [...draft.classifications, category] : draft.classifications.filter((value) => value !== category) })} />{classificationLabels[category]}</label>)}
+          </fieldset>
+          <label>Description<textarea maxLength={2000} value={draft.synopsis} onChange={(event) => setDraft({ ...draft, synopsis: event.target.value })} /></label>
+          <button type="submit" disabled={busy}>{busy ? "Saving…" : "Save changes"}</button>
+        </form>
+      )}
+    </div>
+  );
+}
 export function Catalogue() {
   const [items, setItems] = useState<Title[]>([]);
   const [query, setQuery] = useState("");
@@ -47,6 +132,11 @@ export function Catalogue() {
   const [sort, setSort] = useState("recent");
   const [appliedSort, setAppliedSort] = useState("recent");
   const [loadingTitles, setLoadingTitles] = useState(true);
+  const [titlesPage, setTitlesPage] = useState(1);
+  const [titlesNextPage, setTitlesNextPage] = useState<number | null>(null);
+  const appliedSearch = useRef<URLSearchParams | null>(null);
+  const searchSerial = useRef(0);
+  const liveRefresh = useRef<() => void>(() => {});
   const [year, setYear] = useState("");
   const [genre, setGenre] = useState("");
   const [minScore, setMinScore] = useState("");
@@ -57,6 +147,7 @@ export function Catalogue() {
     username: string;
     role: string;
   } | null>(null);
+  const [sessionReady, setSessionReady] = useState(false);
   const [token, setToken] = useState("");
   const [titleReportOpen, setTitleReportOpen] = useState(false);
   const [titleReportReason, setTitleReportReason] = useState("inappropriate");
@@ -65,6 +156,7 @@ export function Catalogue() {
   const [adding, setAdding] = useState(false);
   const [saving, setSaving] = useState(false);
   const [posterRetryId, setPosterRetryId] = useState<string | null>(null);
+  const [posterRetryFile, setPosterRetryFile] = useState<File | null>(null);
   const [matches, setMatches] = useState<Title[]>([]);
   const [importConflict, setImportConflict] = useState<{
     id: number;
@@ -91,28 +183,101 @@ export function Catalogue() {
     genres: "",
     synopsis: "",
   });
-  async function search(q: string, selectedCategory = category) {
-    setLoadingTitles(true);
+  function clearPublishedEntry() {
+    setDraft({
+      name: "",
+      year: "",
+      format: "",
+      classifications: [],
+      genres: "",
+      synopsis: "",
+    });
+    setPoster(null);
+    setTmdbQuery("");
+    setTmdbMessage("");
+    setExternal([]);
+    setMatches([]);
+    setImportConflict(null);
+  }
+  async function search(
+    q: string,
+    selectedCategory = category,
+    page = 1,
+    useApplied = false,
+    silent = false,
+  ) {
+    const serial = ++searchSerial.current;
+    if (!silent) setLoadingTitles(true);
     try {
-      const params = new URLSearchParams({
-        q,
-        category: selectedCategory,
-        sort,
-      });
-      if (year) params.set("year", year);
-      if (genre.trim()) params.set("genre", genre.trim());
-      if (minScore !== "") params.set("minScore", minScore);
+      const params =
+        useApplied && appliedSearch.current
+          ? new URLSearchParams(appliedSearch.current)
+          : new URLSearchParams({ q, category: selectedCategory, sort });
+      if (!useApplied) {
+        if (year) params.set("year", year);
+        if (genre.trim()) params.set("genre", genre.trim());
+        if (minScore !== "") params.set("minScore", minScore);
+      }
+      params.set("page", String(page));
       const r = await fetch(`/api/v1/titles?${params}`);
       if (!r.ok) throw new Error();
-      setItems((await r.json()).data);
-      setAppliedSort(sort);
-      setMessage("");
+      const result = await r.json();
+      if (serial !== searchSerial.current) return;
+      setItems(result.data);
+      setTitlesPage(result.page ?? page);
+      setTitlesNextPage(result.nextPage || null);
+      setAppliedSort(params.get("sort") || "recent");
+      if (!useApplied) appliedSearch.current = new URLSearchParams(params);
+      if (!silent) setMessage("");
     } catch {
-      setMessage("The catalogue is unavailable. Please try again.");
+      if (!silent && serial === searchSerial.current)
+        setMessage("The catalogue is unavailable. Please try again.");
     } finally {
-      setLoadingTitles(false);
+      if (serial === searchSerial.current) setLoadingTitles(false);
     }
   }
+  liveRefresh.current = () => {
+    void search(query, category, titlesPage, true, true);
+  };
+  useEffect(() => {
+    if (detailId) return;
+    let fallback: ReturnType<typeof setInterval> | null = null;
+    const refresh = () => liveRefresh.current();
+    const startFallback = () => {
+      if (!fallback)
+        fallback = setInterval(() => {
+          if (document.visibilityState === "visible") refresh();
+        }, 15000);
+    };
+    const onVisible = () => {
+      if (document.visibilityState === "visible") refresh();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    if (typeof EventSource === "undefined") {
+      startFallback();
+      return () => {
+        document.removeEventListener("visibilitychange", onVisible);
+        if (fallback) clearInterval(fallback);
+      };
+    }
+    const events = new EventSource("/api/v1/titles/events");
+    let connectedOnce = false;
+    events.addEventListener("title", refresh);
+    events.addEventListener("error", startFallback);
+    events.addEventListener("open", () => {
+      if (fallback) {
+        clearInterval(fallback);
+        fallback = null;
+      }
+      if (connectedOnce) refresh();
+      connectedOnce = true;
+    });
+    return () => {
+      events.close();
+      document.removeEventListener("visibilitychange", onVisible);
+      if (fallback) clearInterval(fallback);
+    };
+  }, [detailId]);
   useEffect(() => {
     void search("", "all");
     if (detailId) {
@@ -143,8 +308,22 @@ export function Catalogue() {
         setProfile(j.data?.member || null);
         setToken(j.data?.csrfToken || "");
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setSessionReady(true));
   }, []);
+  async function signOut() {
+    try {
+      const response = await fetch("/api/v1/auth/logout", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-CSRF-Token": token },
+        body: "{}",
+      });
+      if (!response.ok) throw Error();
+      location.assign("/");
+    } catch {
+      setMessage("Could not sign out. Please try again.");
+    }
+  }
   async function submit(e: FormEvent, confirmDistinct = false) {
     e.preventDefault();
     if (saving) return;
@@ -182,16 +361,18 @@ export function Catalogue() {
         const upload = await uploadPoster(titleId);
         if (!upload.ok) {
           setPosterRetryId(titleId);
+          setPosterRetryFile(poster);
           notice = `Title added, but the poster upload failed: ${upload.message}`;
         } else {
           setPosterRetryId(null);
-          setPoster(null);
+          setPosterRetryFile(null);
         }
       } else {
         setPosterRetryId(null);
+        setPosterRetryFile(null);
       }
       setAdding(false);
-      setMatches([]);
+      clearPublishedEntry();
       await search("");
       setMessage(notice);
     } catch {
@@ -249,9 +430,7 @@ export function Catalogue() {
         return;
       }
       setAdding(false);
-      setExternal([]);
-      setMatches([]);
-      setImportConflict(null);
+      clearPublishedEntry();
       await search("");
       setMessage(
         r.status === 200
@@ -307,10 +486,14 @@ export function Catalogue() {
               </a>
               <a href="/account">Account settings</a>
               {profile.role === "admin" && <a href="/admin">Moderation</a>}
+              <button type="button" onClick={() => void signOut()}>Sign out</button>
             </>
-          ) : (
-            <a href="/account">Sign in</a>
-          )}
+          ) : sessionReady ? (
+            <>
+              <a href="/account">Sign in</a>
+              <a href="/account?mode=register">Create account</a>
+            </>
+          ) : null}
         </nav>
       </header>
       <section>
@@ -611,17 +794,17 @@ export function Catalogue() {
                   <input
                     type="file"
                     accept="image/jpeg,image/png,image/webp"
-                    onChange={(e) => setPoster(e.target.files?.[0] || null)}
+                    onChange={(e) => setPosterRetryFile(e.target.files?.[0] || null)}
                   />
                 </label>
                 <button
-                  disabled={saving || !poster}
+                  disabled={saving || !posterRetryFile}
                   onClick={async () => {
                     setSaving(true);
-                    const upload = await uploadPoster(posterRetryId);
+                    const upload = await uploadPoster(posterRetryId, posterRetryFile);
                     if (upload.ok) {
                       setPosterRetryId(null);
-                      setPoster(null);
+                      setPosterRetryFile(null);
                       await search("");
                       setMessage("Poster uploaded.");
                     } else
@@ -635,11 +818,15 @@ export function Catalogue() {
             )}
           </>
         )}
+        {detailId && (
+          <div className={styles.detailBack}>
+            <BackLink />
+          </div>
+        )}
         {detailId && detailError && <p role="alert">{detailError}</p>}
         {detailId && !selected && !detailError && <p>Loading title…</p>}
         {selected ? (
           <article className={styles.movie}>
-            <a href="/">← Back to titles</a>
             <div className={styles.movieHero}>
               {selected.poster_url && (
                 <img
@@ -650,11 +837,14 @@ export function Catalogue() {
               )}
               <div>
                 <h1>{selected.name}</h1>
-                <p>
+                <p className={styles.postedBy}>
+                  Posted by {selected.uploader_id ? <a href={`/members/${selected.uploader_id}`}>{selected.posted_by_you ? "you" : selected.uploader_name}</a> : "a FanReviewz member"}
+                </p>
+                <p className={styles.titleMeta}>
                   {selected.release_year || "Year unknown"} ·{" "}
                   {titleTypeLabel(selected)}
                 </p>
-                <p>
+                <p className={styles.titleMeta}>
                   {selected.verification === "unverified"
                     ? "Unverified"
                     : "Verified"}
@@ -672,6 +862,7 @@ export function Catalogue() {
                 </div>
               </div>
             </div>
+            {selected.can_edit_title && <TitleDetailEditor key={selected.id} title={selected} token={token} onSaved={setSelected} />}
             {selected.can_upload_poster && !selected.poster_url && (
               <form
                 className={styles.posterUploadForm}
@@ -837,6 +1028,7 @@ export function Catalogue() {
               titleId={selected.id}
               member={member}
               token={token}
+              viewerId={profile?.id}
               onChange={() => {
                 void fetch(`/api/v1/titles/${selected.id}`)
                   .then((r) => r.json())
@@ -897,7 +1089,32 @@ export function Catalogue() {
                 ))}
               </div>
             )}
-            <RecentReviews />
+            <nav
+              className={styles.profilePagination}
+              aria-label="Catalogue pages"
+            >
+              <button
+                type="button"
+                disabled={titlesPage <= 1 || loadingTitles}
+                onClick={() =>
+                  void search(query, category, titlesPage - 1, true)
+                }
+              >
+                Previous titles
+              </button>
+              <span>Page {titlesPage}</span>
+              <button
+                type="button"
+                disabled={!titlesNextPage || loadingTitles}
+                onClick={() => {
+                  if (titlesNextPage)
+                    void search(query, category, titlesNextPage, true);
+                }}
+              >
+                Next titles
+              </button>
+            </nav>
+            <RecentReviews viewerId={profile?.id} />
           </>
         ) : null}
       </section>

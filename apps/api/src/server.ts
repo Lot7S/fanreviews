@@ -5,6 +5,7 @@ import { moderation } from "./moderation.js";
 import { Pool } from "pg";
 import { z } from "zod";
 import { createApp } from "./app.js";
+import { titleEvents } from "./title-events.js";
 const config = z
   .object({
     DATABASE_URL: z
@@ -12,6 +13,7 @@ const config = z
       .url()
       .regex(/^postgres(ql)?:/),
     PORT: z.coerce.number().int().min(1).max(65535).default(3000),
+    LIVE_DATABASE_URL: z.string().url().regex(/^postgres(ql)?:/).optional(),
   })
   .safeParse(process.env);
 if (!config.success) {
@@ -25,6 +27,7 @@ const pool = new Pool({
   connectionTimeoutMillis: 3000,
   query_timeout: 4000,
 });
+const liveTitles = titleEvents(config.data.LIVE_DATABASE_URL ?? config.data.DATABASE_URL);
 pool.on("error", () => console.error("Database connection interrupted"));
 const rateLimitCleanup = setInterval(() => {
   void pool.query("DELETE FROM fanreviewz.rate_limits WHERE reset_at < now() - interval '1 day'").catch(() => console.error("Rate limit cleanup failed"));
@@ -36,6 +39,7 @@ const server = createApp(
   catalogue(pool),
   reviews(pool),
   moderation(pool),
+  liveTitles.router,
 ).listen(config.data.PORT, process.env.HOST ?? "127.0.0.1");
 server.on("listening", () =>
   console.log("FanReviewz listening on port", config.data.PORT),
@@ -47,9 +51,15 @@ server.on("error", (error: NodeJS.ErrnoException) => {
       : `Server failed to start: ${error.code ?? "unknown error"}`,
   );
   process.exitCode = 1;
-  void pool.end();
+  void liveTitles.close().finally(() => pool.end());
 });
+let stopping = false;
+function shutDown() {
+  if (stopping) return;
+  stopping = true;
+  void liveTitles.close().finally(() => server.close(() => void pool.end()));
+}
 for (const signal of ["SIGINT", "SIGTERM"])
-  process.once(signal, () => server.close(() => void pool.end()));
+  process.once(signal, shutDown);
 server.on("listening", () => process.send?.("ready"));
-process.once("disconnect", () => server.close(() => void pool.end()));
+process.once("disconnect", shutDown);

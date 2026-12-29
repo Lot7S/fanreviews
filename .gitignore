@@ -4,6 +4,17 @@ node_modules/
 dist/
 .env*
 !.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.dump
+*.backup
+*.bak
+*.sqlite
+*.sqlite3
+*.db
+/.idea/
 coverage/
 playwright-report/
 test-results/
