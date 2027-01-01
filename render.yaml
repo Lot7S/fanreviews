@@ -3,6 +3,7 @@ services:
     name: fanreviewz-lot7s
     runtime: node
     plan: free
+    region: ohio
     buildCommand: npm ci --include=dev && npm run build
     startCommand: npm run migrate -- up && npm start
     healthCheckPath: /api/v1/health
